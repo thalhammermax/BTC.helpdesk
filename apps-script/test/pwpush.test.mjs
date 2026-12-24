@@ -19,7 +19,7 @@ function setup() {
       const req = JSON.parse(opts.payload);
       calls.push({ url, opts, req });
       const r = reply(req);
-      return { getResponseCode: () => r.code, getContentText: () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)) };
+      return { getResponseCode: () => r.code, getHeaders: () => r.headers || {}, getContentText: () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)) };
     },
   };
   return { hd, calls, setReply: (f) => (reply = f) };
@@ -83,4 +83,36 @@ test('token, custom address, errors and switching it off', () => {
   hd.api('saveSettings', { pwpushEnabled: false });
   assert.equal(hd.api('bootstrap').pwpush.enabled, false);
   assert.throws(() => hd.api('pushPassword', { payload: 'secret' }), /turned off/);
+});
+
+test('follows a redirect to another https server, keeping the POST, and remembers it', () => {
+  const { hd, calls, setReply } = setup();
+  setReply(() => (calls.at(-1).url.startsWith('https://pwpush.com/')
+    ? { code: 301, headers: { Location: 'https://us.pwpush.com/api/v2/pushes' }, body: '' }
+    : { code: 201, body: { url_token: 'zz9', html_url: 'https://us.pwpush.com/p/zz9' } }));
+  hd.as(AGENT);
+  const out = hd.api('pushPassword', { payload: 'hunter2' });
+  assert.equal(out.url, 'https://us.pwpush.com/p/zz9/r');
+  assert.deepEqual(calls.map((c) => c.url), ['https://pwpush.com/api/v2/pushes', 'https://us.pwpush.com/api/v2/pushes']);
+  assert.equal(calls[1].req.push.payload, 'hunter2', 'password resent to the new server');
+  hd.api('pushPassword', { payload: 'again' });
+  assert.equal(calls[2].url, 'https://us.pwpush.com/api/v2/pushes', 'goes straight there next time');
+  // a redirect that only names the server keeps the API path; non-https is refused
+  const b = setup();
+  b.setReply(() => (b.calls.length === 1 ? { code: 308, headers: { location: 'https://eu.pwpush.com/' }, body: '' } : { code: 201, body: { url_token: 'q', html_url: 'https://eu.pwpush.com/p/q' } }));
+  b.hd.as(AGENT);
+  b.hd.api('pushPassword', { payload: 'x' });
+  assert.equal(b.calls[1].url, 'https://eu.pwpush.com/api/v2/pushes');
+  const c = setup();
+  c.setReply(() => ({ code: 301, headers: { Location: 'http://evil.example/api/v2/pushes' }, body: '' }));
+  c.hd.as(AGENT);
+  assert.throws(() => c.hd.api('pushPassword', { payload: 'x' }), /not https/);
+  assert.equal(c.calls.length, 1, 'password never sent over http');
+});
+
+test('a redirect to the sign-in page asks for a token', () => {
+  const { hd, setReply } = setup();
+  setReply(() => ({ code: 302, headers: { Location: 'https://pwpush.com/users/sign_in' }, body: '' }));
+  hd.as(AGENT);
+  assert.throws(() => hd.api('pushPassword', { payload: 'x' }), /API token in Settings/);
 });

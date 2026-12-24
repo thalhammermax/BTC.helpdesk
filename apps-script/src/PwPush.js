@@ -50,20 +50,43 @@ const PwPush = {
     if (token && ticket) push.note = Settings.ref(ticket.id) + ' · ' + user.email;
     const headers = { Accept: 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
+    // Follow redirects by hand (e.g. pwpush.com → a regional server): an automatic redirect would
+    // turn the POST into a GET and drop the password. Only https, at most 3 hops; the final server is remembered.
+    const props = PropertiesService.getScriptProperties();
+    const memoKey = 'PWPUSH_RESOLVED:' + cfg.url;
+    let endpoint = props.getProperty(memoKey) || cfg.url + '/api/v2/pushes';
     let res;
-    try {
-      res = UrlFetchApp.fetch(cfg.url + '/api/v2/pushes', {
-        method: 'post',
-        contentType: 'application/json',
-        payload: JSON.stringify({ push }),
-        headers,
-        muteHttpExceptions: true,
-        followRedirects: false,
-      });
-    } catch (e) {
-      throw new Error('Could not reach Password Pusher (' + cfg.url + '). Try again in a moment.');
+    let code = 0;
+    for (let hop = 0; hop < 4; hop++) {
+      try {
+        res = UrlFetchApp.fetch(endpoint, {
+          method: 'post',
+          contentType: 'application/json',
+          payload: JSON.stringify({ push }),
+          headers,
+          muteHttpExceptions: true,
+          followRedirects: false,
+        });
+      } catch (e) {
+        throw new Error('Could not reach Password Pusher (' + endpoint.replace(/\/api\/v2\/pushes$/, '') + '). Try again in a moment.');
+      }
+      code = res.getResponseCode();
+      if ([301, 302, 303, 307, 308].indexOf(code) < 0) break;
+      const h = res.getHeaders ? res.getHeaders() : {};
+      const loc = h.Location || h.location || '';
+      let next = '';
+      if (/^https:\/\//i.test(loc)) next = loc;
+      else if (/^\//.test(loc)) next = endpoint.replace(/^(https:\/\/[^/]+).*$/, '$1') + loc;
+      if (!next) throw new Error('Password Pusher redirected to an address that is not https (' + String(loc).slice(0, 100) + '). Check the address in Settings.');
+      // keep the API path if the redirect only names a new server
+      if (!/\/api\/v2\/pushes/.test(next)) next = next.replace(/^(https:\/\/[^/]+).*$/, '$1') + '/api/v2/pushes';
+      if (next === endpoint || /sign_in|login/i.test(loc))
+        throw new Error(token ? 'Password Pusher sent us to its sign-in page: check the API token in Settings.' : 'Password Pusher wants a signed-in account for this. An admin can add an API token in Settings (from your pwpush.com account page).');
+      if (hop === 3) throw new Error('Password Pusher redirected too many times. Check the address in Settings.');
+      endpoint = next;
     }
-    const code = res.getResponseCode();
+    if (code >= 200 && code < 300) props.setProperty(memoKey, endpoint);
+    else if (props.getProperty(memoKey)) props.deleteProperty(memoKey);
     if (code === 401) throw new Error(token ? 'Password Pusher rejected the API token in Settings.' : 'This Password Pusher site needs an API token. An admin can add one in Settings.');
     let body = null;
     try {
