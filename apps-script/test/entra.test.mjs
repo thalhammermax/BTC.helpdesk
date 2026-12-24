@@ -44,6 +44,23 @@ function setup({ configure = true } = {}) {
         g.patched = { id: m[1], body };
         return res(204, null);
       }
+      if ((m = path.match(/^\/users\/(\w+)\/authentication\/methods$/))) {
+        if (m[1] === 'uadmin') return res(403, { error: { code: 'Authorization_RequestDenied', message: 'Insufficient privileges to complete the operation.' } });
+        return res(200, { value: g.methods });
+      }
+      if (method === 'delete' && (m = path.match(/^\/users\/\w+\/authentication\/(\w+)\/(.+)$/))) {
+        const i = g.methods.findIndex((x) => x.id === m[2]);
+        // the default (phone) can only go once it's the last one left
+        if (g.methods[i].default && g.methods.filter((x) => !/password|email/.test(x['@odata.type'])).length > 1) return res(400, { error: { code: 'badRequest', message: 'Cannot delete the default method.' } });
+        g.deleted_methods = (g.deleted_methods || []).concat(m[1] + '/' + m[2]);
+        g.methods.splice(i, 1);
+        return res(204, null);
+      }
+      if (method === 'post' && /temporaryAccessPassMethods$/.test(path)) {
+        if (g.tapOff) return res(400, { error: { code: 'badRequest', message: 'Temporary access pass policy is not enabled for the user.' } });
+        g.tapBody = body;
+        return res(201, { id: 'tap1', temporaryAccessPass: 'TAP-9f3k2m', lifetimeInMinutes: body.lifetimeInMinutes, isUsableOnce: body.isUsableOnce });
+      }
       if (method === 'post' && /\/revokeSignInSessions$/.test(path)) {
         g.revoked = path.split('/')[2];
         return res(200, { value: true });
@@ -191,4 +208,52 @@ test('reset a Microsoft password: new temporary password in a link, optional sig
   // requesters can't
   hd.as(VP);
   assert.throws(() => hd.api('entraResetPassword', { email: 'sarah.gold@beth-tikvah.org' }), /agents/);
+});
+
+test('reset MFA: lists methods, removes them (default last), signs out, optional Temporary Access Pass', () => {
+  const { hd, g, t } = setup();
+  g.users.push({ id: 'u7', userPrincipalName: 'sarah.gold@beth-tikvah.org', displayName: 'Sarah Gold', accountEnabled: true });
+  g.users.push({ id: 'uadmin', userPrincipalName: 'it.admin@beth-tikvah.org', displayName: 'IT Admin' });
+  g.methods = [
+    { '@odata.type': '#microsoft.graph.passwordAuthenticationMethod', id: 'pw' },
+    { '@odata.type': '#microsoft.graph.phoneAuthenticationMethod', id: 'ph1', phoneType: 'mobile', phoneNumber: '+1 416 555 0123', default: true },
+    { '@odata.type': '#microsoft.graph.microsoftAuthenticatorAuthenticationMethod', id: 'ma1', displayName: 'iPhone 15' },
+    { '@odata.type': '#microsoft.graph.emailAuthenticationMethod', id: 'em1', emailAddress: 'sarah@gmail.com' },
+  ];
+  const look = hd.api('entraMethods', { email: 'sarah.gold@beth-tikvah.org' });
+  assert.deepEqual(look.methods.map((m) => [m.label, m.detail, m.removable]), [
+    ['Password', '', false],
+    ['Phone', 'Mobile •••0123', true],
+    ['Microsoft Authenticator', 'iPhone 15', true],
+    ['Email (for password reset)', 's•••@gmail.com', true],
+  ]);
+  assert.ok(!JSON.stringify(look).includes('416 555'), 'phone number partly hidden');
+
+  // keep the email method; remove phone + authenticator; issue a TAP
+  const out = hd.api('entraResetMfa', { ticketId: t.id, email: 'sarah.gold@beth-tikvah.org', methodIds: ['ph1', 'ma1'], tap: { minutes: 90, once: true } });
+  assert.deepEqual(out.removed, ['Microsoft Authenticator (iPhone 15)', 'Phone (Mobile •••0123)'], 'default phone removed after the others');
+  assert.deepEqual(g.methods.map((m) => m.id), ['pw', 'em1']);
+  assert.deepEqual(g.deleted_methods, ['microsoftAuthenticatorMethods/ma1', 'phoneMethods/ph1']);
+  assert.equal(out.failed.length, 0);
+  assert.equal(out.signedOut, true, 'signs out by default');
+  assert.equal(g.revoked, 'u7');
+  assert.deepEqual(g.tapBody, { lifetimeInMinutes: 90, isUsableOnce: true });
+  assert.equal(g.pushed, 'TAP-9f3k2m');
+  assert.equal(out.link, 'https://pwpush.com/p/xyz/r');
+  assert.equal(out.password, undefined);
+  const ss = hd.spreadsheet();
+  assert.ok(!JSON.stringify(['Tickets', 'Events', 'Messages'].map((n) => ss.getSheetByName(n).data)).includes('TAP-9f3k2m'), 'TAP never stored');
+  const ev = hd.api('getTicket', { id: t.id }).events.find((e) => e.type === 'ms_mfa_reset');
+  assert.equal(ev.data.tap, true);
+  assert.equal(ev.data.removed.length, 2);
+
+  // TAP policy off → methods still reset, with a clear note
+  g.tapOff = true;
+  const out2 = hd.api('entraResetMfa', { email: 'sarah.gold@beth-tikvah.org', signOut: false, tap: { minutes: 60 } });
+  assert.deepEqual(out2.removed, ['Email (for password reset) (s•••@gmail.com)']);
+  assert.match(out2.tapError, /turned off for your organization/);
+  assert.equal(out2.signedOut, false);
+  assert.throws(() => hd.api('entraResetMfa', { email: 'it.admin@beth-tikvah.org' }), /Admin accounts can only be reset in Entra/);
+  hd.as(VP);
+  assert.throws(() => hd.api('entraResetMfa', { email: 'sarah.gold@beth-tikvah.org' }), /agents/);
 });

@@ -5,7 +5,7 @@
  *
  * Uses an app registration (client credentials) with these Microsoft Graph application permissions:
  *   User.ReadWrite.All, GroupMember.ReadWrite.All, Synchronization.ReadWrite.All,
- *   and for password resets User-PasswordProfile.ReadWrite.All
+ *   for password resets User-PasswordProfile.ReadWrite.All, for MFA resets UserAuthenticationMethod.ReadWrite.All
  * The client secret lives only in script properties. The temporary password goes to Password Pusher
  * (or is shown once to the agent) and is never saved in the help desk.
  */
@@ -365,6 +365,119 @@ const Entra = {
         out.linkError = e.message;
       }
     } else out.password = password;
+    return out;
+  },
+
+  /** Graph's method types → the path to delete them and a readable label. Passwords can't be removed this way. */
+  METHOD_TYPES: {
+    microsoftAuthenticatorAuthenticationMethod: { path: 'microsoftAuthenticatorMethods', label: 'Microsoft Authenticator' },
+    phoneAuthenticationMethod: { path: 'phoneMethods', label: 'Phone' },
+    softwareOathAuthenticationMethod: { path: 'softwareOathMethods', label: 'Authenticator app (codes)' },
+    fido2AuthenticationMethod: { path: 'fido2Methods', label: 'Security key / passkey' },
+    emailAuthenticationMethod: { path: 'emailMethods', label: 'Email (for password reset)' },
+    temporaryAccessPassAuthenticationMethod: { path: 'temporaryAccessPassMethods', label: 'Temporary Access Pass' },
+    windowsHelloForBusinessAuthenticationMethod: { path: 'windowsHelloForBusinessMethods', label: 'Windows Hello' },
+    platformCredentialAuthenticationMethod: { path: 'platformCredentialMethods', label: 'Platform credential (Mac)' },
+  },
+
+  /** The sign-in methods registered for a user (phone numbers and emails partly hidden). */
+  listMethods(id) {
+    const r = Entra.graph('get', '/users/' + encodeURIComponent(id) + '/authentication/methods') || {};
+    return (r.value || []).map((m) => {
+      const type = String(m['@odata.type'] || '').replace('#microsoft.graph.', '');
+      const t = Entra.METHOD_TYPES[type];
+      const mask = (v, keep) => (v ? '•••' + String(v).slice(-keep) : '');
+      let detail = m.displayName || m.model || m.deviceTag || '';
+      if (type === 'phoneAuthenticationMethod') detail = [m.phoneType ? m.phoneType[0].toUpperCase() + m.phoneType.slice(1) : '', mask(String(m.phoneNumber || '').replace(/\D/g, ''), 4)].filter(Boolean).join(' ');
+      if (type === 'emailAuthenticationMethod') detail = String(m.emailAddress || '').replace(/^(.).*(@.*)$/, '$1•••$2');
+      return { id: m.id, type, path: t ? t.path : '', label: t ? t.label : type === 'passwordAuthenticationMethod' ? 'Password' : type.replace(/AuthenticationMethod$/, ''), detail, removable: !!t };
+    });
+  },
+
+  /** For the MFA dialog: who is this and what have they registered? */
+  methods(user, a) {
+    const u = Entra.findUser(a.email);
+    if (!u) return { found: false };
+    let methods = [];
+    try {
+      methods = Entra.listMethods(u.id).map(({ id, label, detail, removable }) => ({ id, label, detail, removable }));
+    } catch (e) {
+      if (e.code === 403) throw new Error('Microsoft won’t show this person’s sign-in methods (' + e.graph + '). Admin accounts can only be reset in Entra; otherwise check the app has UserAuthenticationMethod.ReadWrite.All with admin consent.');
+      throw e;
+    }
+    return { found: true, displayName: u.displayName, upn: u.userPrincipalName, enabled: u.accountEnabled !== false, methods };
+  },
+
+  /**
+   * Remove sign-in methods so the person registers again. a: {email, ticketId, methodIds (all removable if empty),
+   * signOut, tap: {minutes, once} | null, passwordLink}. The Temporary Access Pass is shown once or sent to
+   * Password Pusher, never saved.
+   */
+  resetMfa(user, a) {
+    const u = Entra.findUser(a.email);
+    if (!u) throw new Error('No Microsoft account found for ' + a.email + '.');
+    const ticket = a.ticketId ? Tickets.get(a.ticketId) : null;
+    const pickIds = Array.isArray(a.methodIds) && a.methodIds.length ? a.methodIds : null;
+    let list;
+    try {
+      list = Entra.listMethods(u.id).filter((m) => m.removable && (!pickIds || pickIds.indexOf(m.id) >= 0));
+    } catch (e) {
+      if (e.code === 403) throw new Error('Microsoft won’t let the help desk change this person’s sign-in methods (' + e.graph + '). Admin accounts can only be reset in Entra.');
+      throw e;
+    }
+    const removed = [];
+    let pending = list;
+    let errors = [];
+    // The default method can't go while others remain, so whatever fails is tried again at the end.
+    for (let round = 0; round < 3 && pending.length; round++) {
+      const next = [];
+      errors = [];
+      for (const m of pending) {
+        try {
+          Entra.graph('delete', '/users/' + encodeURIComponent(u.id) + '/authentication/' + m.path + '/' + encodeURIComponent(m.id));
+          removed.push(m);
+        } catch (e) {
+          if (e.code === 404) {
+            removed.push(m);
+            continue;
+          }
+          next.push(m);
+          errors.push(m.label + (m.detail ? ' (' + m.detail + ')' : '') + ': ' + (e.code === 403 ? 'not allowed — ' + e.graph : e.graph || e.message));
+        }
+      }
+      if (next.length === pending.length && round > 0) break;
+      pending = next;
+    }
+    let signedOut = false;
+    let signOutError = '';
+    if (a.signOut !== false) {
+      try {
+        Entra.graph('post', '/users/' + encodeURIComponent(u.id) + '/revokeSignInSessions', {});
+        signedOut = true;
+      } catch (e) {
+        signOutError = e.message;
+      }
+    }
+    const out = { upn: u.userPrincipalName, displayName: u.displayName, removed: removed.map((m) => m.label + (m.detail ? ' (' + m.detail + ')' : '')), failed: errors, signedOut, signOutError };
+    if (a.tap) {
+      const minutes = Math.min(480, Math.max(10, Math.round(Number(a.tap.minutes)) || 60));
+      try {
+        const tap = Entra.graph('post', '/users/' + encodeURIComponent(u.id) + '/authentication/temporaryAccessPassMethods', { lifetimeInMinutes: minutes, isUsableOnce: a.tap.once !== false });
+        out.tapMinutes = tap.lifetimeInMinutes || minutes;
+        out.tapOnce = tap.isUsableOnce !== false;
+        if (a.passwordLink !== false && PwPush.config().enabled) {
+          try {
+            out.link = PwPush.push(user, { payload: tap.temporaryAccessPass, ticketId: ticket ? ticket.id : 0, days: 1 }).url;
+          } catch (e) {
+            out.password = tap.temporaryAccessPass;
+            out.linkError = e.message;
+          }
+        } else out.password = tap.temporaryAccessPass;
+      } catch (e) {
+        out.tapError = /policy|not enabled|disabled/i.test(e.graph || '') ? 'Temporary Access Pass is turned off for your organization (Entra → Authentication methods → Policies → Temporary Access Pass).' : e.message;
+      }
+    }
+    if (ticket) Tickets.logEvent(ticket.id, user.email, 'ms_mfa_reset', { upn: u.userPrincipalName, removed: out.removed, failed: errors.length, signedOut, tap: !!(out.link || out.password) });
     return out;
   },
 

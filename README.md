@@ -129,4 +129,8 @@ On an access-request ticket, agents see an **Accounts** card with **Create Micro
 
 Setup (Settings → Microsoft accounts, steps included there): an app registration with Graph application permissions `User.ReadWrite.All`, `GroupMember.ReadWrite.All`, `Synchronization.ReadWrite.All` (admin consent), a client secret (kept in script properties), the group's object ID and the Google Workspace enterprise app's object ID.
 
+**SSO menu:** the 🔐 **SSO ▾** menu in the reply box (and on the Accounts card) holds both resets.
+
+**MFA resets:** lists the person's registered sign-in methods (phone numbers partly hidden) and removes the ones you tick, removing the default method last, then signs them out everywhere. They register Microsoft Authenticator again at next sign-in. It can also issue a **Temporary Access Pass** (10–480 minutes, one use by default), shared as a Password Pusher link and never stored. This needs the Graph permission `UserAuthenticationMethod.ReadWrite.All`, and the Temporary Access Pass policy turned on in Entra if you want to use passes.
+
 **Password resets:** the 🔁 **Reset password** button in the reply box (and on the Accounts card) sets a new temporary password in Entra for the requester or any address you enter. The new password goes into a Password Pusher link that you can add to the reply. You can also make them choose a new password at next sign-in, or sign them out everywhere. This needs the extra Graph permission `User-PasswordProfile.ReadWrite.All`. Microsoft refuses admin accounts and accounts synced from on-premises AD.

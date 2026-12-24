@@ -201,6 +201,13 @@ table.list tr.clickable { cursor: pointer; }
 .dep-list { margin: 6px 0 0; padding-left: 18px; }
 .kw-btn { cursor: pointer; border: 1px dashed var(--border); background: var(--surface-2); }
 .cond-row { background: var(--surface-2); padding: 6px; border-radius: 6px; }
+/* dropdown menu (SSO) */
+.dd { position: relative; display: inline-block; }
+.dd-menu { position: absolute; z-index: 40; bottom: calc(100% + 4px); left: 0; min-width: 240px; padding: 6px; display: grid; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.15); }
+.acct-card .dd-menu { bottom: auto; top: calc(100% + 4px); }
+.dd-menu[hidden] { display: none; }
+.dd-menu button { text-align: left; border: none; background: none; padding: 8px 10px; border-radius: 5px; cursor: pointer; font: inherit; color: var(--text); white-space: nowrap; }
+.dd-menu button:hover, .dd-menu button:focus { background: var(--surface-2); }
 /* accounts card */
 .acct-card { margin-bottom: 12px; }
 .acct-line { display: flex; align-items: baseline; gap: 6px; margin: 4px 0; overflow-wrap: anywhere; }

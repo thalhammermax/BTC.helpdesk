@@ -22,6 +22,8 @@ const Api = {
     entraProvision: 'staff',
     entraLookup: 'staff',
     entraResetPassword: 'staff',
+    entraMethods: 'staff',
+    entraResetMfa: 'staff',
     testEntra: 'admin',
     requestTypes: 'any',
     submitRequest: 'any',
@@ -66,7 +68,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -719,6 +721,12 @@ const Api = {
     },
     entraResetPassword(user, a) {
       return Entra.resetPassword(user, a);
+    },
+    entraMethods(user, a) {
+      return Entra.methods(user, a);
+    },
+    entraResetMfa(user, a) {
+      return Entra.resetMfa(user, a);
     },
     testEntra() {
       return Entra.test();
