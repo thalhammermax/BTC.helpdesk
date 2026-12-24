@@ -1,129 +1,69 @@
 # Privacy Policy
 
-**Beth Tikvah Congregation — apps and technology services**
+**Beth Tikvah Congregation**
 
 **Effective date:** December 24, 2026
 
-This policy explains how Beth Tikvah Congregation ("BTC", "we", "us") handles personal information in the apps, browser extensions, accounts and technology services that BTC offers, manages or operates. We call these the "Services". It applies to any BTC Service that links to this page. A Service with its own privacy notice follows that notice where the two differ.
-
-Examples include the email, file and sign-in accounts BTC provides to staff, clergy, board members and volunteers, BTC's technology help desk, and its Chrome extension (see section 5).
+This Privacy Policy explains how Beth Tikvah Congregation ("BTC", "we", "us") collects, uses, shares and protects personal information. It applies to all apps, websites, browser extensions, accounts, devices and other technology services that BTC has offered, offers now, or offers in the future, whether BTC builds them, provides them, or manages them for its community (together, the "Services"). If a Service has its own privacy notice, that notice applies where it differs from this policy.
 
 ## 1. Information we collect
 
-We collect only what we need to provide and support the Services.
+We collect only the information we reasonably need to provide, support and secure the Services. Depending on the Service, this may include:
 
-**Account information**
+- **Contact and account information**, such as your name, email address, phone number, role and the details needed to set up and maintain your account.
+- **Information you provide**, such as messages, requests, form responses, and files or images you choose to submit.
+- **Usage and technical information**, such as sign-in records, device and browser details, and security logs generated when you use the Services.
+- **Information from your browser or device, only when you choose to share it.** For example, a browser extension may include the address of a web page, text you have selected, or a screenshot when you ask it to.
 
-- Name, BTC email address, job title, department and role.
-- For people BTC sets up accounts for: a personal email address and mobile phone number, used to send sign-in details and help recover the account.
-
-**Information you give us**
-
-- What you write in help requests, replies and forms, and any files or screenshots you attach.
-- When BTC sets up an account for someone: the details on the request form, such as start date, role and the access needed.
-
-**Information created when you use the Services**
-
-- Ticket history: status, who worked on it, and when.
-- Account administration records: for example, that an account was created, reactivated or had its password or sign-in methods reset, and by whom.
-- Basic sign-in and security logs kept by our cloud providers as part of their services.
-
-**Information from your browser, only when you choose to share it**
-
-- With the Chrome extension: the address or title of the page you are on, text you select, or a screenshot of the current tab, as described in section 5.
-
-**We do not**
-
-- sell personal information;
-- use it for advertising;
-- build profiles of your browsing;
-- collect payment card numbers, health information or precise location through the Services described here.
+We do not sell personal information. We do not use it for advertising or to determine creditworthiness.
 
 ## 2. How we use information
 
-- To provide BTC accounts and the access people need for their work or volunteering.
-- To respond to and resolve technology help requests, and to keep you updated by email.
-- To create, maintain, reactivate and secure accounts:
-  - sending temporary passwords through one-time links;
-  - resetting sign-in methods;
-  - assigning groups and organizational units.
-- To protect BTC's systems and people: preventing unauthorized access, and investigating security issues.
-- To meet legal obligations and keep reasonable records of technology support.
+We use information to:
 
-## 3. Who can see information
+- provide, operate and support the Services;
+- respond to your requests and communicate with you about them;
+- create, maintain and secure accounts;
+- protect the safety and security of BTC, its systems and its community;
+- improve the Services;
+- meet legal obligations and keep appropriate records.
 
-- **BTC's technology help desk staff and administrators** see help requests and account information to do their work. Access is limited by role. Requesters see only their own requests.
-- **People included on a request**, such as someone CC'd because a request was made for them, receive updates about that request.
-- **Service providers** that host or process information for us under their own terms and security commitments:
-  - **cloud providers** (such as Google and Microsoft) that host BTC's email, files, accounts and help desk;
-  - **a secure link service** that holds a temporary password briefly when we send one through a one-time link, which expires after a set number of days or views;
-  - **remote support tools**, used only when you ask for help and start a session yourself.
-- **When required by law**, or to protect the safety, rights or property of BTC or others.
+## 3. How we share information
 
-We do not share personal information with anyone else, and we never sell it.
+We share personal information only as needed to provide the Services. This includes:
+
+- **BTC staff and volunteers** who need it to perform their roles, with access limited to what their role requires.
+- **People you choose to involve**, for example people included in a request or conversation.
+- **Service providers** that host, store or process information on our behalf, under their own terms and security commitments.
+- **Legal and safety reasons**, when required by law or to protect the rights, property or safety of BTC or others.
+
+We do not sell, rent or trade personal information.
 
 ## 4. How long we keep information
 
-- **Account information:** kept while the account is active, and for a reasonable period after it is closed so BTC can transfer or recover files and meet its record-keeping needs.
-- **Help desk tickets and attachments:** kept as BTC's record of technology support until an administrator deletes them.
-- **Temporary passwords:** never stored by BTC. One-time links expire automatically.
+We keep personal information for as long as needed for the purposes described in this policy, including to provide the Services, maintain appropriate records and meet legal obligations. We then delete or de-identify it.
 
-## 5. The Chrome extension
+## 5. Security
 
-The **Beth Tikvah Congregation Technology Help Desk** extension lets BTC users create and follow help desk tickets from Chrome. It works only for people signed in with a BTC Google Workspace account, and it connects only to BTC's help desk at `script.google.com`.
+We use reasonable administrative, technical and physical safeguards to protect personal information, including access controls and encrypted connections. No system is completely secure. If a security incident affects your personal information, we will notify you as required by law.
 
-| Information | When | Why |
-|---|---|---|
-| Your name, BTC email address and role | When the extension connects to the help desk using your existing Google sign-in | To show your tickets and identify who is asking for help |
-| What you type in a ticket (subject, description, priority, category) | When you submit a ticket | To create the ticket |
-| The current page's address (URL) | Only if "Include this page's address" is ticked when you submit. You can untick it | So the help desk knows which page has the problem |
-| The current page's title, or text you've selected | Only when you choose "Report a problem with this page" or "Create help desk ticket from…" from the right-click menu. It pre-fills the subject, which you can change | To start the ticket for you |
-| A screenshot of the current tab | Only if you tick "Attach a screenshot of this tab". It is off by default | To show the help desk the problem |
-| Your tickets' numbers and statuses | Every few minutes while Chrome is open | To list your tickets and notify you of updates |
+## 6. Browser extensions and apps
 
-The extension:
-
-- does **not** read your browsing history;
-- does **not** run on or change the pages you visit;
-- has **no** analytics, tracking or ads.
-
-It stores a little information in Chrome on your computer:
-
-- your name and role;
-- ticket categories and your recent ticket statuses;
-- the help desk's address;
-- an unsent draft.
-
-This stays on your computer and is deleted when the extension is removed. Everything it sends goes only to BTC's help desk, where section 3 applies.
-
-**Chrome Web Store User Data Policy:** BTC's use of information received through the extension complies with the Chrome Web Store User Data Policy, including the Limited Use requirements. Information is used only to provide the help desk features described here. It is not transferred to others except as section 3 describes, and is not used for advertising or to determine creditworthiness.
-
-## 6. Security
-
-We protect information with the security features of our cloud providers' platforms, including:
-
-- role-based access to the help desk;
-- sign-in with BTC accounts;
-- encrypted connections (HTTPS).
-
-Help desk staff can't reset or change administrator or other protected accounts from the help desk. Sensitive values such as temporary passwords are sent only through expiring one-time links. No system is perfectly secure. If we learn of a breach affecting your information, we will notify you as required by law.
+When a BTC browser extension or app handles information, it does so only to provide its stated purpose. It collects information from your browser or device only when you use it, and shares it only as described in section 3. BTC's use of information received through browser extensions complies with the Chrome Web Store User Data Policy, including its Limited Use requirements.
 
 ## 7. Your choices and rights
 
-- **See or correct your information.** Most of it is visible in your account or on your help requests. To have something corrected, contact us.
-- **Ask for deletion** of help requests or personal information that BTC no longer needs to keep. Some records may be kept where the law or BTC's legitimate record-keeping requires it.
-- **Choose what you share** with the extension: untick the page address and leave screenshots off.
-- **Remove the extension**, unless BTC installed it for you; in that case, ask the help desk.
+You may ask to access, correct or delete your personal information by contacting us. We will honor requests as required by law and consistent with BTC's legitimate record-keeping needs. Where a Service lets you choose what to share, you may decline to share optional information.
 
-## 8. Children
+## 8. Children's privacy
 
-The Services described here are for BTC staff, clergy, board members, volunteers and others BTC provides accounts to. They are not directed to children under 13. If a child's information has been provided to us through these Services without appropriate consent, contact us and we will delete it.
+The Services are not directed to children under 13, and we do not knowingly collect personal information from children under 13 without appropriate consent. If you believe a child has provided us personal information without such consent, please contact us and we will delete it.
 
-## 9. Changes
+## 9. Changes to this policy
 
-We may update this policy when our Services or practices change. We will post the new version here with a new effective date. For significant changes, we will also notify account holders.
+We may update this policy from time to time. The updated version will be posted with a new effective date. Continued use of the Services after an update means the updated policy applies.
 
-## 10. Contact
+## 10. Contact us
 
-Beth Tikvah Congregation — Technology Help Desk
+Beth Tikvah Congregation
 Email: helpdesk@beth-tikvah.org
