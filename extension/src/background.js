@@ -38,7 +38,7 @@ async function poll() {
         chrome.notifications.create(`hd-${t.id}`, {
           type: 'basic',
           iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-          title: `Ticket #${t.id} ${t.status === 'RESOLVED' ? 'resolved' : 'updated'}`,
+          title: `Ticket ${t.ref || '#' + t.id} ${t.status === 'RESOLVED' ? 'resolved' : 'updated'}`,
           message: t.subject,
         });
       }

@@ -260,6 +260,7 @@ export function loadHelpdesk({ mailbox = 'helpdesk@beth-tikvah.org', user = mail
         getProperty: (k) => (props.has(k) ? props.get(k) : null),
         setProperty: (k, v) => props.set(k, String(v)),
         deleteProperty: (k) => props.delete(k),
+        getProperties: () => Object.fromEntries(props),
       }),
     },
     Session: {
@@ -299,7 +300,10 @@ export function loadHelpdesk({ mailbox = 'helpdesk@beth-tikvah.org', user = mail
       base64DecodeWebSafe: (s) => toSigned(Buffer.from(s, 'base64url')),
       newBlob: (bytes, type, name) => new Blob(bytes, type, name),
       computeHmacSha256Signature: (value, key) => toSigned(crypto.createHmac('sha256', key).update(value).digest()),
-      formatDate: (d, tz, fmt) => new Date(d).toLocaleDateString('en-CA', { timeZone: tz }).replace(/-/g, fmt.includes('/') ? '/' : '-'),
+      formatDate: (d, tz, fmt) => {
+        const [y, m, day] = new Date(d).toLocaleDateString('en-CA', { timeZone: tz }).split('-');
+        return fmt.replace('yyyy', y).replace('yy', y.slice(2)).replace('MM', m).replace('dd', day);
+      },
     },
     LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
     ScriptApp: {

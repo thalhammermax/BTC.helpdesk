@@ -72,6 +72,77 @@ const Users = {
   },
 };
 
+/**
+ * Ticket numbers people see: PREFIX-YY-NNN, counting from 001 each year (by the ticket's created date).
+ * The numeric `id` stays the internal key (URLs, links between rows) and never changes.
+ */
+const Refs = {
+  of(id) {
+    const t = typeof id === 'object' ? id : Db.table('Tickets').get(id);
+    return t && t.ref ? t.ref : '#' + (t ? t.id : id);
+  },
+
+  yearOf(date) {
+    return Utilities.formatDate(new Date(date || Date.now()), Session.getScriptTimeZone(), 'yy');
+  },
+
+  format(prefix, yy, seq) {
+    return (prefix ? prefix + '-' : '') + yy + '-' + String(seq).padStart(3, '0');
+  },
+
+  /** "BTC-26-007" → {yy:'26', seq:7}; also "26-7" and "btc-26-7". */
+  parse(text) {
+    const m = /^(?:[A-Za-z][A-Za-z0-9]*-)?(\d{2})-(\d{1,6})$/.exec(String(text || '').trim());
+    return m ? { yy: m[1], seq: Number(m[2]) } : null;
+  },
+
+  /** Next number for a ticket created at `date`. Call inside the script lock. */
+  next(date) {
+    const prefix = Settings.get().ticketPrefix;
+    const yy = Refs.yearOf(date);
+    const props = PropertiesService.getScriptProperties();
+    let max = Number(props.getProperty('refFloor-' + yy) || 0); // numbers reserved by a running import
+    for (const t of Db.table('Tickets').all()) {
+      const p = Refs.parse(t.ref);
+      if (p && p.yy === yy && p.seq > max) max = p.seq;
+    }
+    return Refs.format(prefix, yy, max + 1);
+  },
+
+  /** Find a ticket from what a person typed: "BTC-26-007", "26-7", an old Jira key "BTC-123", or "7" (this year). */
+  resolve(text) {
+    const s = String(text == null ? '' : text).trim().replace(/^#/, '');
+    if (!s) return null;
+    const rows = Db.table('Tickets').all();
+    const p = Refs.parse(s);
+    if (p) {
+      const hit = rows.find((t) => {
+        const q = Refs.parse(t.ref);
+        return q && q.yy === p.yy && q.seq === p.seq;
+      });
+      if (hit) return hit;
+    }
+    const key = s.toUpperCase();
+    const jira = rows.find((t) => t.externalKey && t.externalKey.toUpperCase() === key);
+    if (jira) return jira;
+    if (/^\d+$/.test(s)) {
+      const yy = Refs.yearOf();
+      return rows.find((t) => {
+        const q = Refs.parse(t.ref);
+        return q && q.yy === yy && q.seq === Number(s);
+      }) || null;
+    }
+    return null;
+  },
+
+  /** Give numbers to tickets that don't have one yet, oldest first. Run from setup. */
+  backfill() {
+    const missing = Db.table('Tickets').filter((t) => !t.ref).sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id - b.id));
+    for (const t of missing) Db.table('Tickets').update(t.id, { ref: Refs.next(t.createdAt) });
+    return missing.length;
+  },
+};
+
 const Files = {
   folder() {
     const id = PropertiesService.getScriptProperties().getProperty('ATTACHMENTS_FOLDER_ID');
@@ -82,7 +153,7 @@ const Files = {
   /** Save a blob for a ticket and return the attachment record kept on the message. */
   save(ticketId, blob) {
     const name = blob.getName() || 'attachment';
-    const file = Files.folder().createFile(blob.setName('#' + ticketId + ' ' + name));
+    const file = Files.folder().createFile(blob.setName(Settings.ref(ticketId) + ' ' + name));
     return { fileId: file.getId(), name, mimeType: blob.getContentType() || 'application/octet-stream', size: blob.getBytes().length };
   },
 
@@ -169,7 +240,7 @@ const Tickets = {
 
   get(id) {
     const t = Db.table('Tickets').get(id);
-    if (!t) throw new Error('Ticket #' + id + ' not found.');
+    if (!t) throw new Error('Ticket ' + Settings.ref(id) + ' not found.');
     return t;
   },
 
@@ -208,6 +279,7 @@ const Tickets = {
     const id = Tickets.nextId();
     const ticket = Db.table('Tickets').insert({
       id,
+      ref: Refs.next(),
       subject: String(input.subject || '(no subject)').slice(0, 500),
       description: input.description || '',
       status: assignee ? 'OPEN' : 'NEW',
@@ -360,9 +432,9 @@ const Tickets = {
     if (sourceId === targetId) throw new Error('Pick a different ticket to merge into.');
     const source = Tickets.get(sourceId);
     const target = Tickets.get(targetId);
-    if (target.mergedInto) throw new Error('Ticket #' + targetId + ' was itself merged into #' + target.mergedInto + '.');
+    if (target.mergedInto) throw new Error('Ticket ' + Settings.ref(targetId) + ' was itself merged into ' + Settings.ref(target.mergedInto) + '.');
     for (const m of Tickets.messages(sourceId)) {
-      const prefix = m.internal ? '' : '[Merged from #' + sourceId + '] ';
+      const prefix = m.internal ? '' : '[Merged from ' + Settings.ref(sourceId) + '] ';
       Db.table('Messages').update(m.id, { ticketId: targetId, body: prefix + m.body });
     }
     const watchers = (target.watchers || []).slice();

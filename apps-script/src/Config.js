@@ -19,6 +19,8 @@ const Settings = {
       helpdeskAddress: '',
       // Mail received before this date (yyyy/mm/dd) is never turned into tickets. Set by setup().
       mailStartDate: '',
+      // Ticket numbers look like PREFIX-YY-NNN (e.g. BTC-26-001); the count restarts each year.
+      ticketPrefix: 'BTC',
       // Leave blank to use this deployment's URL. Used for links in emails.
       webAppUrl: '',
       // Domains staff can sign in from / that count as "internal"
@@ -64,6 +66,8 @@ const Settings = {
     next.allowedDomains = Rules.parseList(next.allowedDomains).map((x) => x.toLowerCase().replace(/^@/, ''));
     next.bootstrapAdmins = Rules.parseList(next.bootstrapAdmins).map((x) => x.toLowerCase());
     next.helpdeskAddress = String(next.helpdeskAddress || '').trim().toLowerCase();
+    next.ticketPrefix = String(next.ticketPrefix == null ? 'BTC' : next.ticketPrefix).trim().toUpperCase();
+    if (next.ticketPrefix && !/^[A-Z][A-Z0-9]{0,9}$/.test(next.ticketPrefix)) throw new Error('Ticket prefix must be letters/digits, starting with a letter (e.g. BTC).');
     if (next.helpdeskAddress && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.helpdeskAddress)) throw new Error('Help desk address is not a valid email address.');
     if (next.mailStartDate && !/^\d{4}\/\d{2}\/\d{2}$/.test(next.mailStartDate)) throw new Error('Mail start date must look like 2026/12/31.');
     next.autoCloseDays = Math.max(0, Number(next.autoCloseDays) || 0);
@@ -74,6 +78,11 @@ const Settings = {
     PropertiesService.getScriptProperties().setProperty('settings', JSON.stringify(next));
     Settings._cache = next;
     return next;
+  },
+
+  /** A ticket's number as people see it, e.g. "BTC-26-001". */
+  ref(id) {
+    return Refs.of(id);
   },
 
   /** The help desk's email address (receives tickets, sends replies). */

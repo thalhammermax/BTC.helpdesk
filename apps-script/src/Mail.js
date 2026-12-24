@@ -6,13 +6,30 @@ const Mail = {
   REPLY_MARKER: '##- Please type your reply above this line -##',
 
   ticketTag(id) {
-    return '[#' + id + ']';
+    return '[' + Settings.ref(id) + ']';
   },
 
-  /** Finds "[#123]" or "[Ticket #123]" in a subject line. */
+  /**
+   * Finds the ticket a subject line refers to: "[BTC-26-007]", a bare "BTC-26-007", or an old Jira key
+   * like "BTC-123" (replies to Jira emails). Returns the ticket's internal id, or undefined.
+   */
   extractTicketId(subject) {
-    const m = /\[(?:ticket\s*)?#(\d+)\]/i.exec(subject || '');
-    return m ? Number(m[1]) : undefined;
+    const s = String(subject || '');
+    const p = Settings.get().ticketPrefix || '';
+    const pre = p ? p.replace(/[^A-Za-z0-9]/g, '') + '-' : '';
+    const year = new RegExp('(?:^|[^A-Za-z0-9])(' + pre + '\\d{2}-\\d{1,6})(?![0-9-])', 'i').exec(s);
+    if (year) {
+      const t = Refs.resolve(year[1]);
+      if (t) return t.id;
+    }
+    if (pre) {
+      const jira = new RegExp('(?:^|[^A-Za-z0-9])(' + pre + '\\d+)(?![0-9-])', 'i').exec(s);
+      if (jira) {
+        const t = Refs.resolve(jira[1]);
+        if (t) return t.id;
+      }
+    }
+    return undefined;
   },
 
   /** Removes "Re:", "Fwd:" prefixes and the ticket tag. */
@@ -23,6 +40,7 @@ const Mail = {
       prev = s;
       s = s.replace(/^\s*(re|fw|fwd|aw|sv|antw)\s*(\[\d+\])?\s*:\s*/i, '');
       s = s.replace(/\[(?:ticket\s*)?#\d+\]\s*/i, '');
+      s = s.replace(/\[(?:[A-Za-z][A-Za-z0-9]{0,9}-)?\d{2}-\d+\]\s*/, '');
     } while (s !== prev);
     return s.trim() || '(no subject)';
   },

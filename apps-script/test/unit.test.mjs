@@ -63,9 +63,10 @@ test('pickAgent round robin and least loaded', () => {
 });
 
 test('subjects and ticket tags', () => {
-  assert.equal(Mail.extractTicketId('Re: [#42] Printer'), 42);
-  assert.equal(Mail.extractTicketId('[Ticket #7] x'), 7);
-  assert.equal(Mail.extractTicketId('#42 no brackets'), undefined);
+  assert.equal(Mail.cleanSubject('Re: [BTC-26-012] Printer jam'), 'Printer jam');
+  assert.deepEqual({ ...hd.g('Refs.parse("btc-26-7")') }, { yy: '26', seq: 7 });
+  assert.equal(hd.g('Refs.format("BTC", "26", 7)'), 'BTC-26-007');
+  assert.equal(hd.g('Refs.format("BTC", "26", 1234)'), 'BTC-26-1234');
   assert.equal(Mail.cleanSubject('RE: Fwd: [#12] Printer jam'), 'Printer jam');
   assert.equal(Mail.cleanSubject('  '), '(no subject)');
 });

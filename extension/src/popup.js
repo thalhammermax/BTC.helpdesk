@@ -110,7 +110,7 @@ async function loadList(sel, view) {
         const unread = view === 'requested' && seen[t.id] && new Date(t.updatedAt).getTime() > seen[t.id];
         return `<button class="item ${unread ? 'unread' : ''}" data-id="${t.id}" data-updated="${esc(t.updatedAt)}">
           <div class="top"><span class="subj">${esc(t.subject)}</span><span class="badge ${esc(t.status)}">${esc(label(t.status))}</span></div>
-          <div class="meta">#${t.id} · updated ${ago(t.updatedAt)}${t.assigneeName ? ` · ${esc(t.assigneeName)}` : ''}</div>
+          <div class="meta">${esc(t.ref || '#' + t.id)} · updated ${ago(t.updatedAt)}${t.assigneeName ? ` · ${esc(t.assigneeName)}` : ''}</div>
         </button>`;
       })
       .join('');
@@ -154,7 +154,7 @@ $('#new-form').onsubmit = async (ev) => {
     }
     const t = await api('createTicket', body);
     ev.target.reset();
-    $('#new-ok').innerHTML = `Ticket <a href="#" id="new-link">#${t.id}</a> created. We'll email you updates.`;
+    $('#new-ok').innerHTML = `Ticket <a href="#" id="new-link">${esc(t.ref || '#' + t.id)}</a> created. We'll email you updates.`;
     $('#new-ok').classList.remove('hidden');
     $('#new-link').onclick = () => openTicket(t.id);
     const { seen = {} } = await chrome.storage.local.get('seen');

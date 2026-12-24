@@ -141,6 +141,8 @@
     const params = a.dataset.params ? JSON.parse(a.dataset.params) : {};
     go(a.dataset.go, params);
   });
+  // Ticket numbers (BTC-26-007) come from the server on each ticket as `ref`.
+  const ref = (t, r) => r || (t && typeof t === 'object' ? t.ref || '#' + t.id : '#' + t);
   const link = (page, params, text, cls, attrs) =>
     '<a href="#" class="' + (cls || '') + '" data-go="' + esc(page) + '" data-params="' + esc(JSON.stringify(params || {})) + '"' + (attrs ? ' ' + attrs : '') + '>' + text + '</a>';
 
@@ -261,7 +263,7 @@
     h += staff ? '<th>Requester</th>' + sortTh('status', 'Status') + sortTh('priority', 'Priority') + '<th>Assignee</th>' + (o.compact ? '' : '<th>Team</th>') : sortTh('status', 'Status');
     h += sortTh('updatedAt', 'Updated') + '</tr></thead><tbody>';
     for (const t of items) {
-      h += '<tr class="clickable" data-open="' + t.id + '">' + (o.select ? '<td class="sel-col"><input type="checkbox" class="sel" value="' + t.id + '"></td>' : '') + '<td class="muted c-id">#' + t.id + '</td><td class="c-subj">' + esc(t.subject) + ' ' + tags(t.tags) +
+      h += '<tr class="clickable" data-open="' + t.id + '">' + (o.select ? '<td class="sel-col"><input type="checkbox" class="sel" value="' + t.id + '"></td>' : '') + '<td class="muted c-id">' + esc(ref(t)) + '</td><td class="c-subj">' + esc(t.subject) + ' ' + tags(t.tags) +
         (t.overdue ? ' <span class="overdue small">overdue</span>' : '') + '</td>';
       if (staff)
         h += '<td class="c-req">' + esc(t.requesterName) + '</td><td class="c-status">' + badge(t.status) + '</td><td class="c-prio">' + prio(t.priority) + '</td><td class="c-asg">' +
@@ -288,7 +290,7 @@
     if (!current()) return;
     const B = S.boot;
     const statusOpts = B.statuses.map((s) => ({ value: s, label: label(s) }));
-    let filters = '<form class="filters" id="filters"><input type="search" name="q" placeholder="Search subject, people, text or #id" value="' + esc(q.q) + '">';
+    let filters = '<form class="filters" id="filters"><input type="search" name="q" placeholder="Search subject, people, text or ticket number" value="' + esc(q.q) + '">';
     filters += '<select name="status">' + opts(statusOpts, q.status, 'Any status') + '</select>';
     if (staffView) {
       filters += '<select name="priority">' + opts(B.priorities.map((p) => ({ value: p, label: label(p) })), q.priority, 'Any priority') + '</select>';
@@ -403,6 +405,7 @@
     const cat = (id) => (S.boot.categories.find((c) => c.id === id) || {}).name || 'none';
     switch (e.type) {
       case 'created': return 'created the ticket via ' + label(d.channel);
+      case 'imported': return 'imported from Jira ' + d.key + (d.missing && d.missing.length ? ' (couldn’t copy: ' + d.missing.join(', ') + ')' : '');
       case 'auto_assigned': return 'auto-assigned' + (d.rules && d.rules.length ? ' by rule ' + d.rules.map((x) => '“' + x.name + '” (' + x.hits.join(', ') + ')').join(', ') : '') + (d.teamId ? ' → ' + team(d.teamId) : '') + (d.assignee ? ' → ' + name(d.assignee) : '');
       case 'status': return 'changed status ' + label(d.from) + ' → ' + label(d.to) + (d.reason ? ' (' + d.reason + ')' : '');
       case 'priority': return 'changed priority ' + label(d.from) + ' → ' + label(d.to);
@@ -412,9 +415,9 @@
       case 'subject': return 'renamed the ticket';
       case 'tags': return 'set tags ' + (d.to || []).join(', ');
       case 'watchers': return 'updated CCs';
-      case 'merged_into': return 'merged into #' + d.ticketId;
-      case 'merged_from': return 'merged in #' + d.ticketId;
-      case 'follow_up_of': return 'follow-up of #' + d.ticketId;
+      case 'merged_into': return 'merged into ' + ref(d.ticketId, d.ticketRef);
+      case 'merged_from': return 'merged in ' + ref(d.ticketId, d.ticketRef);
+      case 'follow_up_of': return 'follow-up of ' + ref(d.ticketId, d.ticketRef);
       case 'sla_overdue': return 'passed its SLA target';
       case 'custom_sla': return 'got a custom SLA (' + slaLabel(d) + ') from rule “' + d.rule + '”';
       default: return label(e.type);
@@ -473,13 +476,13 @@
       (staff && t.slaOverride ? '<dt>SLA</dt><dd>' + esc(slaLabel(t.slaOverride)) + '<br><span class="muted small">from rule “' + esc(t.slaOverride.rule) + '”</span></dd>' : '') +
       (staff && t.autoRules ? '<dt>Rules</dt><dd>' + esc(t.autoRules) + '</dd>' : '') +
       (t.sourceUrl ? '<dt>Page</dt><dd><a href="' + esc(t.sourceUrl) + '" target="_blank" rel="noopener">' + esc(t.sourceUrl.replace(/^https?:\/\//, '').slice(0, 60)) + '</a></dd>' : '') +
-      (t.mergedInto ? '<dt>Merged</dt><dd>' + link('ticket', { id: t.mergedInto }, 'into #' + t.mergedInto) + '</dd>' : '') +
+      (t.mergedInto ? '<dt>Merged</dt><dd>' + link('ticket', { id: t.mergedInto }, 'into ' + esc(ref(t.mergedInto, t.mergedIntoRef))) + '</dd>' : '') +
       '</dl>' + (staff && !t.mergedInto ? '<button class="btn sm" id="merge" style="margin-top:8px">Merge into another ticket…</button>' : '') + '</div>';
     if (staff && d.events.length)
       side += '<div class="card" style="margin-top:12px"><h3>Activity</h3><div class="timeline">' + d.events.map((e) => '<div><strong>' + esc(e.actor) + '</strong> ' + esc(eventText(e)) + ' <span class="muted">· ' + esc(ago(e.at)) + '</span></div>').join('') + '</div></div>';
 
     main.innerHTML =
-      '<div class="topline"><div><div class="muted small">' + link('tickets', { view: staff ? 'open' : 'requested' }, '← Tickets') + ' · #' + t.id + '</div><h1 style="margin-top:4px">' + esc(t.subject) + '</h1>' +
+      '<div class="topline"><div><div class="muted small">' + link('tickets', { view: staff ? 'open' : 'requested' }, '← Tickets') + ' · ' + esc(ref(t)) + (t.externalKey ? ' <span class="muted">(Jira ' + esc(t.externalKey) + ')</span>' : '') + '</div><h1 style="margin-top:4px">' + esc(t.subject) + '</h1>' +
       '<div class="row small">' + badge(t.status) + prio(t.priority) + tags(t.tags) + (t.overdue ? '<span class="overdue">Overdue</span>' : '') + '</div></div></div>' +
       '<div class="ticket-layout"><div class="conv">' + msgs + composer + '</div><div>' + side + '</div></div>';
 
@@ -552,13 +555,13 @@
     if ($('#merge'))
       $('#merge').onclick = () =>
         modal(
-          'Merge #' + t.id + ' into another ticket',
-          '<p class="muted">The conversation moves to the other ticket, the requester and CCs are added there, and #' + t.id + ' is closed.</p><label class="field">Ticket number to merge into<input name="into" inputmode="numeric" required placeholder="e.g. 42"></label>',
+          'Merge ' + ref(t) + ' into another ticket',
+          '<p class="muted">The conversation moves to the other ticket, the requester and CCs are added there, and ' + esc(ref(t)) + ' is closed.</p><label class="field">Ticket number to merge into<input name="into" required placeholder="e.g. BTC-26-042"></label>',
           async (f) => {
-            const into = Number(String(f.into.value).replace('#', ''));
+            const into = String(f.into.value).trim();
             if (!into) throw new Error('Enter a ticket number.');
             const out = await call('mergeTicket', { id: t.id, intoId: into });
-            toast('Merged into #' + into);
+            toast('Merged into ' + into.toUpperCase());
             go('ticket', { id: out.ticket.id });
           },
           'Merge',
@@ -592,7 +595,7 @@
       try {
         args.files = await readFiles(form.files);
         const t = await call('createTicket', args);
-        toast('Ticket #' + t.id + ' created');
+        toast('Ticket ' + ref(t) + ' created');
         go('ticket', { id: t.id });
       } catch (err) {
         fail(err);
@@ -1005,6 +1008,8 @@
         done();
       }
     };
+    main.insertAdjacentHTML('beforeend', '<div class="card stack" id="jira" style="margin-top:16px;max-width:760px"><h2>Import from Jira</h2><div class="loading">Checking…</div></div>');
+    loadJira();
     $('#repair').onclick = (e) => act(e.target, 'repairSetup', {}, 'Setup checked');
     if ($('#pause')) $('#pause').onclick = (e) => confirm('Stop turning new email into tickets until you resume?') && act(e.target, 'setMailProcessing', { on: false }, 'Mail checking paused');
     if ($('#resume')) $('#resume').onclick = (e) => act(e.target, 'setMailProcessing', { on: true }, 'Mail checking resumed');
@@ -1036,6 +1041,76 @@
     };
   }
 
+  let jiraTimer = null;
+  async function loadJira() {
+    clearTimeout(jiraTimer);
+    const box = $('#jira');
+    if (!box) return;
+    let j;
+    try {
+      j = await call('jiraStatus');
+    } catch (e) {
+      box.innerHTML = '<h2>Import from Jira</h2><div class="error">' + esc(e.message) + '</div>';
+      return;
+    }
+    if (!$('#jira')) return;
+    drawJira(j);
+  }
+
+  function drawJira(j) {
+    const box = $('#jira');
+    if (!box) return;
+    const st = j.state || {};
+    const running = st.status === 'running';
+    const counts = st.status && st.status !== 'idle'
+      ? '<dl><dt>Status</dt><dd>' + esc(label(st.status)) + (running ? ' <span class="muted small">(continues in the background; you can leave this page)</span>' : '') + '</dd>' +
+        '<dt>Jira issues</dt><dd>' + (st.total || 0) + '</dd>' +
+        '<dt>Imported</dt><dd>' + (st.imported || 0) + (st.matched ? ' · ' + st.matched + ' matched to tickets already here' : '') + (st.skipped ? ' · ' + st.skipped + ' already done' : '') + '</dd>' +
+        '<dt>Files</dt><dd>' + (st.attachments || 0) + '</dd>' +
+        (st.lastError ? '<dt>Last error</dt><dd class="overdue">' + esc(st.lastError) + '</dd>' : '') +
+        (st.errors && st.errors.length ? '<dt>Problems</dt><dd class="small">' + st.errors.map(esc).join('<br>') + '</dd>' : '') + '</dl>'
+      : '';
+    let body;
+    if (running) body = counts + '<div class="row"><button class="btn sm" id="jira-cancel">Stop</button></div>';
+    else if (j.connected)
+      body =
+        '<p style="margin:0">Connected to <strong>' + esc(j.site) + '</strong> as ' + esc(j.who) + ', project <strong>' + esc(j.project) + '</strong>.</p>' + counts +
+        '<div class="hint">Every ticket is numbered BTC-YY-NNN by the date it was created, oldest first, and keeps its Jira key for search and email replies. Tickets that both systems received from the same email are joined, not duplicated. No emails are sent. Safe to run again: anything already imported is skipped.</div>' +
+        '<div class="row"><button class="btn primary" id="jira-start">' + (st.status === 'done' ? 'Run again' : 'Start import') + '</button><button class="btn sm" id="jira-forget">Disconnect</button></div>';
+    else
+      body =
+        counts +
+        (st.status === 'done' ? '<p class="muted" style="margin:0">Import finished. The API token was deleted.</p>' : '') +
+        '<form class="stack" id="jira-connect"><div class="grid2"><label class="field">Jira site<input name="site" value="' + esc(j.site) + '"></label>' +
+        '<label class="field">Project key<input name="project" value="' + esc(j.project) + '"></label></div>' +
+        '<label class="field">Your Atlassian email<input name="email" type="email" required value="' + esc(S.boot.me.email) + '"></label>' +
+        '<label class="field">API token<input name="token" type="password" required autocomplete="off"></label>' +
+        '<div class="hint">Create one at id.atlassian.com → Security → API tokens. It is kept only until the import finishes.</div>' +
+        '<div><button class="btn primary" type="submit">Connect</button></div></form>';
+    box.innerHTML = '<h2>Import from Jira</h2>' + body;
+    const run = async (btn, method, args) => {
+      const done = busy(btn, 'Working…');
+      try {
+        drawJira(await call(method, args));
+      } catch (e) {
+        fail(e);
+        done();
+      }
+    };
+    if ($('#jira-connect'))
+      $('#jira-connect').onsubmit = (e) => {
+        e.preventDefault();
+        const f = e.target;
+        run($('button[type=submit]', f), 'jiraConnect', { site: f.site.value, project: f.project.value, email: f.email.value, token: f.token.value });
+      };
+    if ($('#jira-start'))
+      $('#jira-start').onclick = (e) =>
+        confirm('Import all Jira tickets now? Existing tickets here will be renumbered into the BTC-YY-NNN sequence by date.') && run(e.target, 'jiraStart', {});
+    if ($('#jira-cancel')) $('#jira-cancel').onclick = (e) => run(e.target, 'jiraCancel', {});
+    if ($('#jira-forget')) $('#jira-forget').onclick = (e) => run(e.target, 'jiraForget', {});
+    if (running) jiraTimer = setTimeout(loadJira, 15000);
+  }
+
   PAGES['admin-mail'] = async (main, r, current) => {
     const rows = await call('mailLog', { status: r.status || '' });
     if (!current()) return;
@@ -1044,7 +1119,7 @@
       '<p class="muted">The inbox is checked every minute. Each processed message gets the processed label in Gmail; failures also get a “Failed” label.</p>' +
       (rows.length
         ? '<div class="table-wrap"><table class="list"><thead><tr><th>When</th><th>From</th><th>Subject</th><th>Result</th><th>Ticket</th><th>Note</th></tr></thead><tbody>' +
-          rows.map((x) => '<tr><td class="muted" title="' + esc(when(x.at)) + '">' + esc(ago(x.at)) + '</td><td>' + esc(x.from) + '</td><td>' + esc(x.subject) + '</td><td>' + badge(x.status.toUpperCase()) + '</td><td>' + (x.ticketId ? link('ticket', { id: Number(x.ticketId) }, '#' + esc(x.ticketId)) : '') + '</td><td class="small muted">' + esc(x.note) + '</td></tr>').join('') +
+          rows.map((x) => '<tr><td class="muted" title="' + esc(when(x.at)) + '">' + esc(ago(x.at)) + '</td><td>' + esc(x.from) + '</td><td>' + esc(x.subject) + '</td><td>' + badge(x.status.toUpperCase()) + '</td><td>' + (x.ticketId ? link('ticket', { id: Number(x.ticketId) }, esc(ref(x.ticketId, x.ticketRef))) : '') + '</td><td class="small muted">' + esc(x.note) + '</td></tr>').join('') +
           '</tbody></table></div>'
         : '<div class="empty">No mail processed yet.</div>');
     $('#st').onchange = (e) => go('admin-mail', { status: e.target.value });

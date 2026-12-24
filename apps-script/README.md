@@ -156,6 +156,29 @@ Plain admins (set on the Users page) manage tickets, rules, teams and settings, 
 - The code guards against this. `setup()` refuses to run as anyone but helpdesk@, and a trigger created under the wrong account does nothing.
 - Use **Run setup / repair** on the System page instead.
 
+## Ticket numbers
+
+Tickets are numbered **BTC-YY-NNN**, for example BTC-26-001, based on the year the ticket was created. The count restarts at 001 each January. The prefix is the `ticketPrefix` setting.
+- Email subjects carry the number as `[BTC-26-001]`, so replies are matched to their ticket.
+- Search accepts `BTC-26-1`, `26-1` or just `1` (a ticket from this year).
+
+## Importing from Jira
+
+Use **System (owners) → Import from Jira**. Create an API token at id.atlassian.com → Security → API tokens, paste it with your Atlassian email, then click **Connect** and **Start import**.
+- **How it runs:** the import runs as helpdesk@ in the background, a few minutes at a time, and you can leave the page. No emails are sent. The token is deleted when it finishes. Running it again skips anything already imported.
+- **Numbering:** every ticket, imported or already here, is numbered by its created date, oldest first. Each imported ticket keeps its Jira key, e.g. "Jira BTC-123". You can search by that key, and replies to old Jira emails that mention it go to the right ticket.
+- **Duplicates:** an email that reached both Jira and the new help desk is joined into one ticket. It isn't copied twice.
+- **What carries over:**
+  - The description and all comments. Internal comments stay internal notes.
+  - Attachments up to 25 MB.
+  - Priority, status, assignee and labels (as tags).
+  - The requester's email. For service desk customers it comes from the service desk API.
+- **First run only:** the import needs permission to connect to Atlassian. Once, as helpdesk@, open the script editor, choose `authorize` and click **Run**.
+- **Cut over in this order:**
+  1. In Jira, turn off the service desk's email channel (Project settings → Email requests). Until then, Jira and the help desk both take mail sent to helpdesk@.
+  2. Run the import.
+  3. Archive the Jira project when you're happy.
+
 ## Day-to-day notes
 
 - **Data.** The Helpdesk Data sheet is the database.

@@ -96,6 +96,16 @@ function setup() {
   return out;
 }
 
+/**
+ * Run once from the editor (as the help desk account) after an update that needs new permissions,
+ * e.g. the Jira import, which connects to Atlassian. It does nothing else.
+ */
+function authorize() {
+  Web.requireScriptAccount();
+  UrlFetchApp.getRequest('https://beth-tikvah.atlassian.net/');
+  return 'Permissions OK for ' + Settings.scriptAccount();
+}
+
 /** Stop checking mail (removes the trigger). Run setup() or use the System page to turn it back on. */
 function pauseMailProcessing() {
   Web.requireScriptAccount();
@@ -142,6 +152,7 @@ const Setup = {
     for (const a of Settings.get().bootstrapAdmins) Db.table('Users').update(Users.findOrCreate(a).email, { role: 'ADMIN' });
   });
 
+  Db.withLock(() => Refs.backfill());
   Inbound.labelId(Settings.get().processedLabel);
   props.setProperty('SCRIPT_ACCOUNT', Settings.scriptAccount());
 

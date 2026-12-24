@@ -8,6 +8,8 @@ const AGENT1 = 'agent1@beth-tikvah.org';
 const AGENT2 = 'agent2@beth-tikvah.org';
 const ANA = 'ana@beth-tikvah.org';
 const BOB = 'bob@beth-tikvah.org';
+const YY = String(new Date().getFullYear()).slice(2);
+const REF1 = 'BTC-' + YY + '-001';
 
 function fresh() {
   const hd = loadHelpdesk({ mailbox: MAILBOX, user: MAILBOX });
@@ -126,7 +128,7 @@ test('email → ticket with auto-assignment, acknowledgement and threading', () 
 
   // acknowledgement to requester (cc watcher), tagged and threaded on the original
   const ack = sentTo(hd, ANA)[0];
-  assert.equal(ack.parsed.subject, '[#1] The office printer is jammed');
+  assert.equal(ack.parsed.subject, '[' + REF1 + '] The office printer is jammed');
   assert.equal(ack.parsed.headers['in-reply-to'], '<orig-1@mail.gmail.com>');
   assert.equal(ack.parsed.headers['auto-submitted'], 'auto-generated');
   assert.match(ack.parsed.headers.cc, /bob@/);
@@ -147,7 +149,7 @@ test('email → ticket with auto-assignment, acknowledgement and threading', () 
   const before = hd.gmail.sent.length;
   hd.api('reply', { ticketId: 1, body: 'Please open tray 2 and remove the paper.' });
   const reply = hd.gmail.sent[before];
-  assert.equal(reply.parsed.subject, 'Re: [#1] The office printer is jammed');
+  assert.equal(reply.parsed.subject, 'Re: [' + REF1 + '] The office printer is jammed');
   assert.match(reply.parsed.text, /open tray 2/);
   assert.match(reply.parsed.headers.references, /orig-1/);
   let d = hd.api('getTicket', { id: 1 });
@@ -162,7 +164,7 @@ test('email → ticket with auto-assignment, acknowledgement and threading', () 
   // requester replies by email (In-Reply-To our reply) → appended, quoted text stripped, reopened
   hd.gmail.deliver({
     from: 'Ana Lopez <ana@beth-tikvah.org>',
-    subject: 'Re: [#1] The office printer is jammed',
+    subject: 'Re: [' + REF1 + '] The office printer is jammed',
     text: 'Done, it works now!\n\nOn Mon, Dec 21 Help Desk wrote:\n> Please open tray 2',
     inReplyTo: reply.messageId,
     threadId: 't1',
@@ -183,11 +185,11 @@ test('reply matched by subject tag only, and closed tickets get a follow-up', ()
   const hd = fresh();
   hd.gmail.deliver({ from: ANA, subject: 'Need a new mouse', text: 'mine is broken' });
   hd.ctx.processInbox();
-  hd.gmail.deliver({ from: ANA, subject: 'RE: [#1] Need a new mouse', text: 'any update?' });
+  hd.gmail.deliver({ from: ANA, subject: 'RE: [' + REF1 + '] Need a new mouse', text: 'any update?' });
   assert.equal(hd.ctx.processInbox().appended, 1);
   hd.as(AGENT1);
   hd.api('updateTicket', { id: 1, patch: { status: 'CLOSED' } });
-  hd.gmail.deliver({ from: ANA, subject: 'RE: [#1] Need a new mouse', text: 'it broke again' });
+  hd.gmail.deliver({ from: ANA, subject: 'RE: [' + REF1 + '] Need a new mouse', text: 'it broke again' });
   assert.equal(hd.ctx.processInbox().created, 1);
   const t2 = hd.api('getTicket', { id: 2 });
   assert.deepEqual([...t2.ticket.tags], ['follow-up']);
@@ -441,4 +443,30 @@ test('script runs in a shared apps account; helpdesk@ receives and sends', () =>
   hd.gmail.deliver({ from: MAILBOX, to: MAILBOX, subject: 'loop2', text: 'x' });
   assert.equal(hd.ctx.processInbox().created, 0);
 
+});
+
+test('ticket numbers are BTC-YY-NNN, count per year, and resolve from text', () => {
+  const hd = fresh();
+  hd.as(ANA);
+  const a = hd.api('createTicket', { subject: 'one', description: 'x' });
+  const b = hd.api('createTicket', { subject: 'two', description: 'x' });
+  assert.equal(a.ref, REF1);
+  assert.equal(b.ref, 'BTC-' + YY + '-002');
+  // a ticket dated last year gets last year's sequence
+  hd.as(ADMIN);
+  const last = String(Number(YY) - 1).padStart(2, '0');
+  hd.g("Db.table('Tickets').insert({ id: 99, subject: 'old', status: 'CLOSED', priority: 'NORMAL', createdAt: '20" + last + "-06-01T12:00:00Z', updatedAt: '20" + last + "-06-01T12:00:00Z', tags: [], watchers: [], refs: [] })");
+  assert.equal(hd.g('Refs.backfill()'), 1);
+  assert.equal(hd.g('Refs.of(99)'), 'BTC-' + last + '-001');
+  assert.equal(hd.g('Refs.next()'), 'BTC-' + YY + '-003');
+  // search and merge accept the number in several forms
+  assert.equal(hd.api('listTickets', { view: 'all', q: 'btc-' + YY + '-2' }).items[0].subject, 'two');
+  assert.equal(hd.api('listTickets', { view: 'all', q: '2' }).items[0].subject, 'two');
+  hd.api('mergeTicket', { id: b.id, intoId: REF1 });
+  assert.equal(hd.api('getTicket', { id: b.id }).ticket.mergedIntoRef, REF1);
+  // an email reply that mentions the number lands on that ticket
+  hd.gmail.deliver({ from: ANA, to: MAILBOX, subject: 'Re: ' + REF1 + ' one', text: 'still broken' });
+  hd.ctx.processInbox();
+  hd.as(ADMIN);
+  assert.equal(hd.api('getTicket', { id: a.id }).messages.length >= 2, true);
 });

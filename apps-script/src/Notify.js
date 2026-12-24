@@ -104,7 +104,7 @@ const Notify = {
       '<h3 style="margin:0 0 12px">' + esc(title) + '</h3>' +
       '<div style="white-space:pre-wrap">' + esc(bodyText) + '</div>' +
       '<hr style="border:none;border-top:1px solid #ddd;margin:20px 0">' +
-      '<p style="color:#777;font-size:12px">' + esc(footer) + '<br><a href="' + esc(link) + '">View ticket #' + ticket.id + '</a></p></div>';
+      '<p style="color:#777;font-size:12px">' + esc(footer) + '<br><a href="' + esc(link) + '">View ticket ' + Settings.ref(ticket.id) + '</a></p></div>';
     const text = Mail.REPLY_MARKER + '\n\n' + title + '\n\n' + bodyText + '\n\n--\n' + footer + '\n' + link;
     return { html, text };
   },
@@ -119,7 +119,7 @@ const Notify = {
 
   requesterCreated(t) {
     const body =
-      'Hi ' + Notify.firstName(t.requesterName) + ',\n\nThanks for contacting us. Your ticket number is #' + t.id +
+      'Hi ' + Notify.firstName(t.requesterName) + ',\n\nThanks for contacting us. Your ticket number is ' + Settings.ref(t.id) +
       '. Our team will get back to you shortly. You can reply to this email to add more information.';
     const m = Notify.layout('We received your request: ' + t.subject, body, t, 'Please keep the ticket number in the subject when replying.');
     return Outbound.send({ to: [t.requesterEmail], cc: t.watchers, subject: Notify.subject(t, false), text: m.text, html: m.html, ticket: t, automated: true });
@@ -147,7 +147,7 @@ const Notify = {
       status === 'RESOLVED'
         ? 'We believe your request "' + t.subject + '" has been resolved. If anything is still wrong, just reply to this email and the ticket will be reopened.'
         : 'Your request "' + t.subject + '" has been closed. If you need more help, reply to this email to open a follow-up ticket.';
-    const m = Notify.layout('Your ticket has been ' + status.toLowerCase(), body, t, 'Ticket #' + t.id);
+    const m = Notify.layout('Your ticket has been ' + status.toLowerCase(), body, t, 'Ticket ' + Settings.ref(t.id));
     return Outbound.send({ to: [t.requesterEmail], cc: t.watchers, subject: Notify.subject(t, true), text: m.text, html: m.html, ticket: t, automated: true });
   },
 
@@ -165,11 +165,11 @@ const Notify = {
     recipients = recipients.filter((e) => e && e !== actorEmail);
     if (!recipients.length) return '';
     const titles = {
-      new: 'New ticket #' + t.id + ': ' + t.subject,
-      assigned: 'Ticket #' + t.id + ' assigned to you: ' + t.subject,
-      reply: t.requesterName + ' replied on #' + t.id + ': ' + t.subject,
-      note: 'Internal note on #' + t.id + ': ' + t.subject,
-      sla: 'SLA overdue on #' + t.id + ': ' + t.subject,
+      new: 'New ticket ' + Settings.ref(t.id) + ': ' + t.subject,
+      assigned: 'Ticket ' + Settings.ref(t.id) + ' assigned to you: ' + t.subject,
+      reply: t.requesterName + ' replied on ' + Settings.ref(t.id) + ': ' + t.subject,
+      note: 'Internal note on ' + Settings.ref(t.id) + ': ' + t.subject,
+      sla: 'SLA overdue on ' + Settings.ref(t.id) + ': ' + t.subject,
     };
     const footer = 'Priority: ' + t.priority.toLowerCase() + ' · Status: ' + t.status.replace('_', ' ').toLowerCase() + ' · From: ' + t.requesterName + ' <' + t.requesterEmail + '>';
     const m = Notify.layout(titles[kind], String(body || '').slice(0, 4000), t, footer);

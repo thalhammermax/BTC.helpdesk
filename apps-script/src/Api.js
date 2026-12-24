@@ -42,6 +42,11 @@ const Api = {
     setMailProcessing: 'owner',
     saveOwners: 'owner',
     grantAccess: 'owner',
+    jiraStatus: 'owner',
+    jiraConnect: 'owner',
+    jiraStart: 'owner',
+    jiraCancel: 'owner',
+    jiraForget: 'owner',
   },
   WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners'],
 
@@ -78,6 +83,8 @@ const Api = {
     const u = lk.users[t.assigneeEmail];
     return {
       id: t.id,
+      ref: Settings.ref(t.id),
+      externalKey: t.externalKey || '',
       subject: t.subject,
       status: t.status,
       priority: t.priority,
@@ -131,6 +138,7 @@ const Api = {
       const staff = Users.isStaff(user);
       return {
         me: Api.me(user),
+        ticketPrefix: Settings.get().ticketPrefix,
         categories: Api.methods.categories(user),
         teams: staff ? Db.table('Teams').all().map((t) => ({ id: t.id, name: t.name })) : [],
         agents: staff ? Users.agents().map((u) => ({ email: u.email, name: u.name, available: u.available })) : [],
@@ -178,7 +186,8 @@ const Api = {
       if (a.tag) rows = rows.filter((t) => (t.tags || []).indexOf(a.tag) >= 0);
       if (a.q) {
         const q = String(a.q).trim().toLowerCase();
-        const idq = Number(q.replace(/^#/, ''));
+        const hitRef = Refs.resolve(q);
+        const idq = hitRef ? hitRef.id : NaN;
         const msgHits = {};
         if (q.length >= 3) for (const m of Db.table('Messages').all()) if ((staff || !m.internal) && m.body.toLowerCase().indexOf(q) >= 0) msgHits[m.ticketId] = true;
         rows = rows.filter(
@@ -210,7 +219,7 @@ const Api = {
 
     getTicket(user, a) {
       const t = Tickets.get(a.id);
-      if (!Tickets.canView(user, t)) throw new Error('You do not have access to ticket #' + a.id + '.');
+      if (!Tickets.canView(user, t)) throw new Error('You do not have access to ticket ' + Settings.ref(a.id) + '.');
       const staff = Users.isStaff(user);
       const lk = Api.lookups();
       const messages = Tickets.messages(t.id)
@@ -230,9 +239,14 @@ const Api = {
         ? Db.table('Events')
             .filter((e) => e.ticketId === t.id)
             .sort((x, y) => (x.at < y.at ? -1 : 1))
-            .map((e) => ({ at: e.at, actor: e.actor ? (lk.users[e.actor] ? lk.users[e.actor].name : e.actor) : 'System', type: e.type, data: e.data }))
+            .map((e) => ({
+              at: e.at,
+              actor: e.actor ? (lk.users[e.actor] ? lk.users[e.actor].name : e.actor) : 'System',
+              type: e.type,
+              data: e.data && e.data.ticketId ? Object.assign({}, e.data, { ticketRef: Refs.of(e.data.ticketId) }) : e.data,
+            }))
         : [];
-      return { ticket: Api.view(t, lk), description: t.description, messages, events };
+      return { ticket: Object.assign(Api.view(t, lk), { mergedIntoRef: t.mergedInto ? Refs.of(t.mergedInto) : '' }), description: t.description, messages, events };
     },
 
     /** args: {subject, description, priority, categoryId, requesterEmail?, requesterName?, assigneeEmail?, teamId?, tags?, watchers?, sourceUrl?, screenshot?, files[], channel?} */
@@ -299,7 +313,9 @@ const Api = {
     },
 
     mergeTicket(user, a) {
-      const t = Tickets.merge(a.id, a.intoId, user);
+      const into = typeof a.intoId === 'number' ? Tickets.get(a.intoId) : Refs.resolve(a.intoId);
+      if (!into) throw new Error('No ticket ' + a.intoId + '.');
+      const t = Tickets.merge(a.id, into.id, user);
       return Api.methods.getTicket(user, { id: t.id });
     },
 
@@ -566,7 +582,7 @@ const Api = {
         .slice()
         .sort((x, y) => (x.at < y.at ? 1 : -1));
       const filtered = a.status ? rows.filter((r) => r.status === a.status) : rows;
-      return filtered.slice(0, Math.min(Number(a.limit) || 100, 500));
+      return filtered.slice(0, Math.min(Number(a.limit) || 100, 500)).map((r) => (r.ticketId ? Object.assign({}, r, { ticketRef: Refs.of(Number(r.ticketId)) }) : r));
     },
 
     checkMailNow() {
@@ -617,6 +633,22 @@ const Api = {
       Settings.save({ bootstrapAdmins: list });
       for (const e of list) Db.table('Users').update(Users.findOrCreate(e).email, { role: 'ADMIN', active: true });
       return Api.methods.systemStatus(user);
+    },
+
+    jiraStatus() {
+      return Jira.status();
+    },
+    jiraConnect(user, a) {
+      return Jira.connect(a);
+    },
+    jiraStart() {
+      return Jira.start();
+    },
+    jiraCancel() {
+      return Jira.cancel();
+    },
+    jiraForget() {
+      return Jira.forget();
     },
 
     /** Give the signed-in owner edit access to the script project, the data sheet or the attachments folder. */
