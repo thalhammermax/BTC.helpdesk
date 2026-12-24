@@ -31,6 +31,23 @@ function setup({ configure = true } = {}) {
       const body = opts.payload ? JSON.parse(opts.payload) : null;
       let m;
       if ((m = path.match(/^\/users\?.*startswith\((userPrincipalName|mail),'([^']+)'\)/))) return res(200, { value: g.users.filter((u) => String(u[m[1]] || '').startsWith(m[2])) });
+      if ((m = path.match(/^\/users\/([^/?]+@[^/?]+)\?/))) {
+        const u = g.users.find((x) => x.userPrincipalName === m[1]);
+        return u ? res(200, u) : res(404, { error: { code: 'Request_ResourceNotFound', message: 'not found' } });
+      }
+      if ((m = path.match(/^\/users\?.*mail eq '([^']+)'/))) {
+        assert.equal(opts.headers.ConsistencyLevel, 'eventual');
+        return res(200, { value: g.users.filter((u) => u.mail === m[1]) });
+      }
+      if (method === 'patch' && (m = path.match(/^\/users\/(u\w+)$/))) {
+        if (m[1] === 'uadmin') return res(403, { error: { code: 'Authorization_RequestDenied', message: 'Insufficient privileges to complete the operation.' } });
+        g.patched = { id: m[1], body };
+        return res(204, null);
+      }
+      if (method === 'post' && /\/revokeSignInSessions$/.test(path)) {
+        g.revoked = path.split('/')[2];
+        return res(200, { value: true });
+      }
       if (method === 'post' && path === '/users') {
         g.posted.push(body);
         if (g.users.concat(g.deleted.map((x) => ({ userPrincipalName: x }))).some((u) => u.userPrincipalName === body.userPrincipalName)) return res(400, { error: { code: 'Request_BadRequest', message: 'Another object with the same value for property userPrincipalName already exists.' } });
@@ -137,4 +154,41 @@ test('without Password Pusher the password comes back once', () => {
   assert.equal(out.upn, 'jose.obrien@beth-tikvah.org');
   assert.equal(out.password, g.posted[0].passwordProfile.password);
   assert.equal(out.link, undefined);
+});
+
+test('reset a Microsoft password: new temporary password in a link, optional sign-out', () => {
+  const { hd, g, t } = setup();
+  g.users.push({ id: 'u7', userPrincipalName: 'sarah.gold@beth-tikvah.org', mail: 'sgold@beth-tikvah.org', displayName: 'Sarah Gold', accountEnabled: true });
+  g.users.push({ id: 'uadmin', userPrincipalName: 'it.admin@beth-tikvah.org', displayName: 'IT Admin' });
+  g.users.push({ id: 'u8', userPrincipalName: 'old.ad@beth-tikvah.org', onPremisesSyncEnabled: true });
+  // found by alias too
+  const who = hd.api('entraLookup', { email: 'sgold@beth-tikvah.org' });
+  assert.deepEqual({ ...who }, { found: true, displayName: 'Sarah Gold', upn: 'sarah.gold@beth-tikvah.org', jobTitle: '', enabled: true, synced: false });
+  assert.equal(hd.api('entraLookup', { email: 'nobody@beth-tikvah.org' }).found, false);
+
+  const out = hd.api('entraResetPassword', { ticketId: t.id, email: 'sgold@beth-tikvah.org', signOut: true });
+  assert.equal(out.upn, 'sarah.gold@beth-tikvah.org');
+  assert.equal(out.link, 'https://pwpush.com/p/xyz/r');
+  assert.equal(out.password, undefined);
+  assert.equal(out.signedOut, true);
+  assert.equal(g.revoked, 'u7');
+  assert.equal(g.patched.id, 'u7');
+  assert.equal(g.patched.body.passwordProfile.forceChangePasswordNextSignIn, true);
+  assert.equal(g.patched.body.passwordProfile.password, g.pushed);
+  const ss = hd.spreadsheet();
+  assert.ok(!JSON.stringify(['Tickets', 'Events', 'Messages'].map((n) => ss.getSheetByName(n).data)).includes(g.pushed), 'password never stored');
+  const ev = hd.api('getTicket', { id: t.id }).events.find((e) => e.type === 'ms_password_reset');
+  assert.deepEqual({ ...ev.data }, { upn: 'sarah.gold@beth-tikvah.org', forceChange: true, signedOut: true });
+
+  // no forced change, no link → shown once
+  const out2 = hd.api('entraResetPassword', { email: 'sarah.gold@beth-tikvah.org', forceChange: false, passwordLink: false });
+  assert.equal(g.patched.body.passwordProfile.forceChangePasswordNextSignIn, false);
+  assert.equal(out2.password, g.patched.body.passwordProfile.password);
+  // Microsoft protects admins; on-prem accounts are refused; unknown accounts too
+  assert.throws(() => hd.api('entraResetPassword', { email: 'it.admin@beth-tikvah.org' }), /Admin accounts can only be reset in Entra/);
+  assert.throws(() => hd.api('entraResetPassword', { email: 'old.ad@beth-tikvah.org' }), /on-premises/);
+  assert.throws(() => hd.api('entraResetPassword', { email: 'nobody@beth-tikvah.org' }), /No Microsoft account/);
+  // requesters can't
+  hd.as(VP);
+  assert.throws(() => hd.api('entraResetPassword', { email: 'sarah.gold@beth-tikvah.org' }), /agents/);
 });

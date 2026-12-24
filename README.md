@@ -128,3 +128,5 @@ On an access-request ticket, agents see an **Accounts** card with **Create Micro
 4. runs **provision on demand**, so the Google account follows within a minute, and ticks the "Create … account" task.
 
 Setup (Settings → Microsoft accounts, steps included there): an app registration with Graph application permissions `User.ReadWrite.All`, `GroupMember.ReadWrite.All`, `Synchronization.ReadWrite.All` (admin consent), a client secret (kept in script properties), the group's object ID and the Google Workspace enterprise app's object ID.
+
+**Password resets:** the 🔁 **Reset password** button in the reply box (and on the Accounts card) sets a new temporary password in Entra for the requester or any address you enter. The new password goes into a Password Pusher link that you can add to the reply. You can also make them choose a new password at next sign-in, or sign them out everywhere. This needs the extra Graph permission `User-PasswordProfile.ReadWrite.All`. Microsoft refuses admin accounts and accounts synced from on-premises AD.

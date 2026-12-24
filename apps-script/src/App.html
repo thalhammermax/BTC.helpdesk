@@ -630,6 +630,7 @@
       case 'priority': return 'changed priority ' + label(d.from) + ' → ' + label(d.to);
       case 'remote_sos': return 'sent Splashtop SOS instructions';
       case 'ms_account_created': return 'created Microsoft account ' + d.upn + (d.group ? ' (added to ' + d.group + ')' : '') + (d.groupError ? ' — couldn’t add to the group: ' + d.groupError : '');
+      case 'ms_password_reset': return 'reset the Microsoft password for ' + d.upn + (d.signedOut ? ' and signed them out everywhere' : '');
       case 'ms_google_provisioned': return d.ok ? 'provisioned the account to Google Workspace' : 'tried to provision to Google Workspace: ' + d.message;
       case 'task_done': return 'completed task “' + d.title + '”';
       case 'task_reopened': return 'reopened task “' + d.title + '”';
@@ -677,6 +678,7 @@
         (staff && B.canned.length ? '<select id="canned" style="width:auto">' + opts(B.canned.map((c) => ({ value: c.id, label: c.title })), '', 'Insert canned response…') + '</select>' : '') +
         (staff && B.sos && !closed ? '<button type="button" class="btn sm" id="sos" title="Add Splashtop SOS instructions to the reply">🛟 SOS</button>' : '') +
         (staff && B.pwpush && B.pwpush.enabled ? '<button type="button" class="btn sm" id="pwpush" title="Share a password as a link that expires">🔑 Password link</button>' : '') +
+        (staff && B.entra && B.entra.ready ? '<button type="button" class="btn sm" id="ms-reset" title="Set a new temporary Microsoft password and share it as a link">🔁 Reset password</button>' : '') +
         '<input type="file" name="files" multiple style="width:auto;border:none"></div><div class="row">' +
         (staff ? '<select name="status" style="width:auto">' + opts([{ value: '', label: 'Send' }, { value: 'PENDING', label: 'Send & set Pending' }, { value: 'ON_HOLD', label: 'Send & set On hold' }, { value: 'RESOLVED', label: 'Send & Resolve' }], '') + '</select>' : '') +
         '<button class="btn primary" type="submit" id="send">Send</button></div></div></form>';
@@ -746,6 +748,7 @@
           e.target.value = '';
         };
       if ($('#pwpush')) $('#pwpush').onclick = () => passwordLinkModal(t, $('textarea', form));
+      if ($('#ms-reset')) $('#ms-reset').onclick = () => resetPasswordModal(main, d, t.requesterEmail);
       if ($('#sos'))
         $('#sos').onclick = () => {
           const replyTab = $('[data-mode=reply]', form);
@@ -1387,7 +1390,7 @@
       '<div class="acct-line"><span class="acct-dot ok"></span><span>Microsoft: <strong>' + esc(st.upn) + '</strong></span></div><div class="muted small" style="margin:-2px 0 6px 16px">' + esc(st.createdBy) + ' · ' + esc(ago(st.createdAt)) + (st.group ? ' · in ' + esc(st.group) : '') + '</div>' +
       gLine +
       '<div class="row" style="margin-top:10px">' + (S.boot.entra.google && !(g && g.ok) ? '<button type="button" class="btn sm" id="acct-prov">' + (g ? 'Retry' : 'Provision') + ' to Google now</button>' : '') +
-      '<a class="btn sm" target="_blank" rel="noopener" href="https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserProfileMenuBlade/~/overview/userId/' + encodeURIComponent(st.userId) + '">Open in Entra ↗</a></div></div>'
+      '<button type="button" class="btn sm" id="acct-reset">Reset password</button>' + '<a class="btn sm" target="_blank" rel="noopener" href="https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserProfileMenuBlade/~/overview/userId/' + encodeURIComponent(st.userId) + '">Open in Entra ↗</a></div></div>'
     );
   }
 
@@ -1416,6 +1419,7 @@
 
   function wireAccount(main, d) {
     if ($('#acct-prov')) $('#acct-prov').onclick = () => provisionGoogle(main, d);
+    if ($('#acct-reset')) $('#acct-reset').onclick = () => resetPasswordModal(main, d, d.account.state.upn);
     const create = $('#acct-create');
     if (!create) return;
     create.onclick = async () => {
@@ -1472,6 +1476,91 @@
       form.givenName.addEventListener('input', sync);
       form.surname.addEventListener('input', sync);
     };
+  }
+
+  /** Entra password reset: new temporary password → Password Pusher link → reply. */
+  function resetPasswordModal(main, d, email) {
+    const P = S.boot.pwpush;
+    const form = modal(
+      'Reset Microsoft password',
+      '<label class="field">Their email address<input name="email" value="' + esc(email || '') + '" autocomplete="off" spellcheck="false"></label>' +
+        '<div class="hint" id="rs-who">Looking them up…</div>' +
+        '<label class="check"><input type="checkbox" name="forceChange" checked> Make them choose a new password when they sign in</label>' +
+        '<label class="check"><input type="checkbox" name="signOut"> Sign them out everywhere (if the account may be compromised)</label>' +
+        (P && P.enabled ? '<label class="check"><input type="checkbox" name="passwordLink" checked> Put the temporary password in a Password Pusher link</label>' : '') +
+        '<div class="hint">⚠ Make sure you know who’s asking: if the request didn’t come from them directly, confirm by phone or in person before resetting. Admin accounts can’t be reset from here.</div>',
+      async (f) => {
+        if (!confirm('Reset the Microsoft password for ' + f.email.value.trim() + '? Their current password stops working right away.')) throw new Error('Cancelled — nothing was changed.');
+        const out = await call('entraResetPassword', {
+          ticketId: d.ticket.id,
+          email: f.email.value.trim(),
+          forceChange: f.forceChange.checked,
+          signOut: f.signOut.checked,
+          passwordLink: f.passwordLink ? f.passwordLink.checked : false,
+        });
+        setTimeout(() => secretResult(main, d, out, '✓ Password reset', 'The password for ' + out.upn + ' has been reset.'), 0);
+      },
+      'Reset password',
+    );
+    const who = $('#rs-who');
+    let seq = 0;
+    const look = async () => {
+      const v = form.email.value.trim();
+      const n = ++seq;
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return (who.textContent = '');
+      who.textContent = 'Looking them up…';
+      try {
+        const r2 = await call('entraLookup', { email: v });
+        if (n !== seq) return;
+        who.innerHTML = !r2.found
+          ? '<span class="overdue">No Microsoft account with that address.</span>'
+          : '✓ <strong>' + esc(r2.displayName) + '</strong>' + (r2.jobTitle ? ' · ' + esc(r2.jobTitle) : '') + (r2.upn.toLowerCase() !== v.toLowerCase() ? ' · signs in as ' + esc(r2.upn) : '') +
+            (r2.enabled ? '' : ' <span class="overdue">(account is disabled)</span>') + (r2.synced ? ' <span class="overdue">(synced from on-premises AD — reset it there)</span>' : '');
+      } catch (err) {
+        if (n === seq) who.innerHTML = '<span class="overdue">' + esc(err.message || err) + '</span>';
+      }
+    };
+    form.email.addEventListener('change', look);
+    look();
+  }
+
+  /** Shows a new account's or reset's temporary password (link) once, and offers to put it in the reply. */
+  function secretResult(main, d, out, title, intro) {
+    const secret = out.link
+      ? '<label class="field">Temporary password link<div class="row" style="flex-wrap:nowrap"><input value="' + esc(out.link) + '" readonly style="flex:1"><button type="button" class="btn sm" data-copy="' + esc(out.link) + '">Copy</button></div></label>'
+      : '<label class="field">Temporary password <span class="muted small">(shown once — not saved anywhere)</span><div class="row" style="flex-wrap:nowrap"><input value="' + esc(out.password) + '" readonly style="flex:1;font-family:ui-monospace,Menlo,monospace"><button type="button" class="btn sm" data-copy="' + esc(out.password) + '">Copy</button></div></label>' +
+        (out.linkError ? '<div class="hint overdue">Couldn’t make a password link: ' + esc(out.linkError) + '</div>' : '');
+    const form = modal(
+      title,
+      '<div><strong>' + esc(out.displayName) + '</strong><br><span class="kw">' + esc(out.upn) + '</span></div>' + secret +
+        (out.signedOut ? '<div class="hint">Signed out of all sessions.</div>' : '') + (out.signOutError ? '<div class="hint overdue">Couldn’t sign them out: ' + esc(out.signOutError) + '</div>' : '') +
+        '<label class="check"><input type="checkbox" name="toReply" checked> Add the sign-in details to my reply</label>',
+      async (f) => {
+        if (!f.toReply.checked) return;
+        const ta = $('#composer textarea', main);
+        const text =
+          intro + '\n\nSign-in: ' + out.upn + '\nTemporary password: ' + (out.link || '[sent separately]') +
+          (out.link ? '\n(The link stops working after it has been viewed a few times or after a few days.)' : '') +
+          (out.forceChange === false ? '' : '\n\nYou’ll be asked to choose your own password the next time you sign in.');
+        if (ta) {
+          ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, '\n\n') : '') + text;
+          ta.focus();
+        }
+      },
+      'Done',
+    );
+    $$('[data-copy]', form).forEach(
+      (b) =>
+        (b.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(b.dataset.copy);
+            toast('Copied');
+          } catch (e) {
+            toast('Select it and copy', true);
+          }
+        }),
+    );
+    call('getTicket', { id: d.ticket.id }).then((nd) => redrawKeepDraft(main, nd));
   }
 
   function accountCreated(main, d, out) {
@@ -2536,7 +2625,7 @@
       '<div class="row"><button type="button" class="btn sm" id="ms-test">Test connection</button><span class="hint">Save first, then test.</span></div><div id="ms-test-out" class="hint"></div>' +
       '<details class="hint"><summary>How to set this up in Entra (about 10 minutes)</summary><ol style="padding-left:18px;line-height:1.6">' +
       '<li><strong>App registration:</strong> entra.microsoft.com → App registrations → New registration → name it “BTC Help Desk” (single tenant, no redirect URI). Copy the <em>Application (client) ID</em> and <em>Directory (tenant) ID</em> into the boxes above.</li>' +
-      '<li><strong>Permissions:</strong> API permissions → Add → Microsoft Graph → <em>Application permissions</em>: <span class="kw">User.ReadWrite.All</span>, <span class="kw">GroupMember.ReadWrite.All</span>, <span class="kw">Synchronization.ReadWrite.All</span>. Then click <em>Grant admin consent</em>.</li>' +
+      '<li><strong>Permissions:</strong> API permissions → Add → Microsoft Graph → <em>Application permissions</em>: <span class="kw">User.ReadWrite.All</span>, <span class="kw">GroupMember.ReadWrite.All</span>, <span class="kw">Synchronization.ReadWrite.All</span>, and for password resets <span class="kw">User-PasswordProfile.ReadWrite.All</span>. Then click <em>Grant admin consent</em>.</li>' +
       '<li><strong>Secret:</strong> Certificates &amp; secrets → New client secret (e.g. 24 months) → copy its <em>Value</em> into Client secret above. Put a reminder in your calendar before it expires.</li>' +
       '<li><strong>Group:</strong> Groups → New group → Security, e.g. “Google Workspace users”. Copy its <em>Object ID</em> above. Then Enterprise applications → your Google Workspace app → Users and groups → Add user/group → add that group.</li>' +
       '<li><strong>Google app:</strong> on that enterprise app’s Overview, copy its <em>Object ID</em> above. Under Provisioning, make sure Scope is “Sync only assigned users and groups”.</li>' +

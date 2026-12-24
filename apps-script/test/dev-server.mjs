@@ -24,6 +24,8 @@ hd.ctx.UrlFetchApp = {
     let m;
     if (/login\.microsoftonline/.test(url)) return ok(200, { access_token: 'tok', expires_in: 3600 });
     if ((m = path.match(/startswith\((userPrincipalName|mail),'([^']+)'\)/))) return ok(200, { value: msUsers.filter((u) => u.userPrincipalName.startsWith(m[2])) });
+    if ((m = path.match(/^\/users\/([^/?]+@[^/?]+)\?/))) return m[1].startsWith('nobody') ? ok(404, { error: { message: 'not found' } }) : ok(200, { id: 'ux', userPrincipalName: m[1], displayName: m[1].split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), accountEnabled: true });
+    if (method === 'patch' || /revokeSignInSessions$/.test(path)) return ok(204, null);
     if (method === 'post' && path === '/users') { const b = JSON.parse(opts.payload); msUsers.push({ id: 'u' + msUsers.length, userPrincipalName: b.userPrincipalName }); return ok(201, { id: 'u' + (msUsers.length - 1) }); }
     if (/\/members\/\$ref$/.test(path)) return ok(204, null);
     if (/^\/groups\//.test(path)) return ok(200, { displayName: 'Google Workspace users' });

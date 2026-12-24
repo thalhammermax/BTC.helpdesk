@@ -4,7 +4,8 @@
  * to Google straight away with "provision on demand", so the Google account follows within a minute.
  *
  * Uses an app registration (client credentials) with these Microsoft Graph application permissions:
- *   User.ReadWrite.All, GroupMember.ReadWrite.All, Synchronization.ReadWrite.All
+ *   User.ReadWrite.All, GroupMember.ReadWrite.All, Synchronization.ReadWrite.All,
+ *   and for password resets User-PasswordProfile.ReadWrite.All
  * The client secret lives only in script properties. The temporary password goes to Password Pusher
  * (or is shown once to the agent) and is never saved in the help desk.
  */
@@ -299,6 +300,66 @@ const Entra = {
     if (a.passwordLink !== false && PwPush.config().enabled) {
       try {
         out.link = PwPush.push(user, { payload: password, ticketId: t.id }).url;
+      } catch (e) {
+        out.password = password;
+        out.linkError = e.message;
+      }
+    } else out.password = password;
+    return out;
+  },
+
+  /** Find a user by sign-in address or email alias. Returns null if there's no such account. */
+  findUser(email) {
+    email = String(email || '').trim().toLowerCase();
+    if (!/^[^\s@']+@[^\s@']+\.[^\s@']+$/.test(email)) throw new Error('Enter their email address.');
+    const sel = '$select=id,displayName,userPrincipalName,mail,accountEnabled,jobTitle,onPremisesSyncEnabled';
+    let u = Entra.graph('get', '/users/' + encodeURIComponent(email) + '?' + sel, null, { allow404: true });
+    if (!u) {
+      const r = Entra.graph('get', '/users?' + sel + "&$filter=" + encodeURIComponent("mail eq '" + email + "' or proxyAddresses/any(x:x eq 'smtp:" + email + "')"), null, { headers: { ConsistencyLevel: 'eventual' } });
+      u = r && r.value && r.value[0];
+    }
+    return u || null;
+  },
+
+  /** For the reset dialog: who is this? */
+  lookup(user, a) {
+    const u = Entra.findUser(a.email);
+    if (!u) return { found: false };
+    return { found: true, displayName: u.displayName, upn: u.userPrincipalName, jobTitle: u.jobTitle || '', enabled: u.accountEnabled !== false, synced: !!u.onPremisesSyncEnabled };
+  },
+
+  /**
+   * Set a new temporary password. a: {email, ticketId, forceChange, signOut, passwordLink}.
+   * Microsoft refuses for admin accounts unless the app holds a higher admin role (by design).
+   */
+  resetPassword(user, a) {
+    const u = Entra.findUser(a.email);
+    if (!u) throw new Error('No Microsoft account found for ' + a.email + '.');
+    if (u.onPremisesSyncEnabled) throw new Error(u.userPrincipalName + ' is synced from on-premises Active Directory; reset the password there.');
+    const ticket = a.ticketId ? Tickets.get(a.ticketId) : null;
+    const password = Entra.randomPassword();
+    const forceChange = a.forceChange !== false;
+    try {
+      Entra.graph('patch', '/users/' + encodeURIComponent(u.id), { passwordProfile: { password, forceChangePasswordNextSignIn: forceChange } });
+    } catch (e) {
+      if (e.code === 403) throw new Error('Microsoft won’t let the help desk reset this password (' + e.graph + '). Admin accounts can only be reset in Entra. For other accounts, check the app has User-PasswordProfile.ReadWrite.All with admin consent, or the Helpdesk Administrator role.');
+      throw e;
+    }
+    let signedOut = false;
+    let signOutError = '';
+    if (a.signOut) {
+      try {
+        Entra.graph('post', '/users/' + encodeURIComponent(u.id) + '/revokeSignInSessions', {});
+        signedOut = true;
+      } catch (e) {
+        signOutError = e.message;
+      }
+    }
+    if (ticket) Tickets.logEvent(ticket.id, user.email, 'ms_password_reset', { upn: u.userPrincipalName, forceChange, signedOut });
+    const out = { upn: u.userPrincipalName, displayName: u.displayName, forceChange, signedOut, signOutError };
+    if (a.passwordLink !== false && PwPush.config().enabled) {
+      try {
+        out.link = PwPush.push(user, { payload: password, ticketId: ticket ? ticket.id : 0 }).url;
       } catch (e) {
         out.password = password;
         out.linkError = e.message;
