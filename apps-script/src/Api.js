@@ -66,6 +66,10 @@ const Api = {
 
   /** Make sure a signed-in user has a row (first write they do). */
   persist(user) {
+    if (user.via === 'link') {
+      Users.findOrCreate(user.email, user.name);
+      return user; // keep requester rights
+    }
     return Users.get(user.email) || Users.findOrCreate(user.email, user.name);
   },
 

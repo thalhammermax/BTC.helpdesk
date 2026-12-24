@@ -470,3 +470,58 @@ test('ticket numbers are BTC-YY-NNN, count per year, and resolve from text', () 
   hd.as(ADMIN);
   assert.equal(hd.api('getTicket', { id: a.id }).messages.length >= 2, true);
 });
+
+test('ticket links let outside requesters read and reply without signing in', () => {
+  const hd = fresh();
+  const EXT = 'guest@gmail.com';
+  hd.gmail.deliver({ from: EXT, to: MAILBOX, subject: 'Livestream not working', text: 'No video on the stream' });
+  hd.ctx.processInbox();
+  const ack = hd.gmail.sent.find((s) => s.parsed.headers.to === EXT);
+  const m = /\?t=(\d+\.[A-Za-z0-9_-]{32})/.exec(ack.parsed.text);
+  assert.ok(m, 'requester email carries a ticket link');
+  const token = m[1];
+
+  // staff add an internal note and a public reply
+  hd.as(AGENT1);
+  hd.api('reply', { ticketId: 1, body: 'Vendor case 42', internal: true });
+  hd.api('reply', { ticketId: 1, body: 'Try restarting the encoder.' });
+  const staffMail = hd.gmail.sent.filter((s) => s.parsed.headers.to === AGENT1 || (s.parsed.headers.to || '').includes(AGENT1));
+  assert.ok(staffMail.every((s) => !/\?t=/.test(s.parsed.text)), 'staff emails keep the sign-in link');
+
+  // nobody is signed in on the public page
+  hd.as('');
+  const L = (method, args) => JSON.parse(JSON.stringify(hd.ctx.linkCall(token, method, args)));
+  const boot = L('bootstrap');
+  assert.equal(boot.me.email, EXT);
+  assert.equal(boot.me.isAgent, false);
+  assert.equal(boot.link.ticketId, 1);
+  const view = L('getTicket', { id: 999 }); // id is forced to the link's ticket
+  assert.equal(view.ticket.id, 1);
+  assert.deepEqual(view.messages.map((x) => x.body), ['No video on the stream', 'Try restarting the encoder.']);
+  L('reply', { ticketId: 2, body: 'Restarted, works now!', internal: true });
+  hd.as(AGENT1);
+  const after = hd.api('getTicket', { id: 1 }).messages;
+  const last = after[after.length - 1];
+  assert.equal(last.body, 'Restarted, works now!');
+  assert.equal(last.internal, false);
+  assert.equal(last.authorEmail, EXT);
+
+  // limits: other methods, bad or altered tokens
+  hd.as('');
+  assert.throws(() => L('listTickets', {}), /Not available/);
+  assert.throws(() => L('updateTicket', { id: 1, patch: { status: 'CLOSED' } }), /Not available/);
+  assert.throws(() => hd.ctx.linkCall('2.' + token.split('.')[1], 'getTicket', {}), /not valid/);
+  assert.throws(() => hd.ctx.linkCall(token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A'), 'getTicket', {}), /not valid/);
+  assert.equal(hd.g('Links.verify')('1.short'), 0);
+
+  // a staff member opening their own ticket's link only gets requester rights there
+  hd.as(AGENT2);
+  const own = hd.api('createTicket', { subject: 'My laptop', description: 'slow' });
+  hd.as('');
+  const ownToken = hd.g('Links.token')(own.id);
+  assert.equal(JSON.parse(JSON.stringify(hd.ctx.linkCall(ownToken, 'bootstrap', {}))).me.isAgent, false);
+  hd.as(ADMIN);
+  const ownerToken = hd.g('Links.token')(hd.api('createTicket', { subject: 'Owner ticket', description: 'x' }).id);
+  hd.as('');
+  assert.equal(JSON.parse(JSON.stringify(hd.ctx.linkCall(ownerToken, 'bootstrap', {}))).me.isOwner, false);
+});

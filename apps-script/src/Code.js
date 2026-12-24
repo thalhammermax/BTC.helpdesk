@@ -25,11 +25,16 @@ const HELPDESK_ADDRESS = 'helpdesk@beth-tikvah.org';
 function doGet(e) {
   const p = (e && e.parameter) || {};
   if (p.api === 'session') return Web.json(Web.session());
+  // Ticket links in requester emails: ?t=<id>.<signature>. Opens without signing in.
+  if (p.t) p.t = Links.verify(p.t) ? String(p.t) : 'invalid';
   const s = Settings.get();
   const tpl = HtmlService.createTemplateFromFile('Index');
   // Pass through simple URL parameters (page, id, view, filters) so links and reloads land on the right page.
   const initial = {};
   for (const k of Object.keys(p)) if (/^[a-zA-Z]{1,20}$/.test(k) && /^[\w@.+\- ]{0,200}$/.test(String(p[k]))) initial[k] = String(p[k]);
+  if (p.t) {
+    for (const k of Object.keys(initial)) if (k !== 't') delete initial[k];
+  }
   tpl.initial = JSON.stringify(initial).replace(/</g, '\\u003c');
   return tpl
     .evaluate()
@@ -58,6 +63,11 @@ function doPost(e) {
 /** Called by the web page through google.script.run. */
 function apiCall(method, args) {
   return Api.dispatch(method, args);
+}
+
+/** The ticket-link page (no sign-in): only that ticket, as its requester. */
+function linkCall(token, method, args) {
+  return Links.dispatch(token, method, args);
 }
 
 /** Lets Index.html include the other HTML files. */
@@ -225,6 +235,63 @@ const Web = {
     const expected = Users.normalize(PropertiesService.getScriptProperties().getProperty('SCRIPT_ACCOUNT') || HELPDESK_ADDRESS);
     if (expected && effective !== expected)
       throw new Error('This script must run as ' + expected + ', but it is running as ' + effective + '. Sign in as ' + expected + ', or use the System page in the help desk web app.');
+  },
+};
+
+/**
+ * Ticket links: each requester email links to its ticket with a signed token, so people outside
+ * beth-tikvah.org (who can't sign in) can read their ticket and reply. The token is an HMAC of the
+ * ticket id with the API_SECRET script property: unguessable, only good for that one ticket, and it
+ * never shows internal notes. Deleting API_SECRET (then running setup) invalidates every link.
+ */
+const Links = {
+  sign(id) {
+    const secret = PropertiesService.getScriptProperties().getProperty('API_SECRET') || '';
+    const mac = Utilities.computeHmacSha256Signature('ticket-link:' + id, secret);
+    return Utilities.base64EncodeWebSafe(mac).replace(/=+$/, '').slice(0, 32);
+  },
+
+  token(id) {
+    return id + '.' + Links.sign(id);
+  },
+
+  /** Ticket id for a valid token, else 0. */
+  verify(token) {
+    const m = /^(\d{1,9})\.([A-Za-z0-9_-]{32})$/.exec(String(token || ''));
+    if (!m) return 0;
+    const good = Links.sign(Number(m[1]));
+    let diff = good.length ^ m[2].length;
+    for (let i = 0; i < good.length; i++) diff |= good.charCodeAt(i) ^ m[2].charCodeAt(i);
+    return diff ? 0 : Number(m[1]);
+  },
+
+  url(id) {
+    return Settings.publicUrl() + '?t=' + Links.token(id);
+  },
+
+  METHODS: ['bootstrap', 'getTicket', 'reply', 'getAttachment'],
+
+  dispatch(token, method, args) {
+    const id = Links.verify(token);
+    if (!id) throw new Error('This ticket link is not valid. Use the latest email about your ticket, or contact the help desk.');
+    if (Links.METHODS.indexOf(method) < 0) throw new Error('Not available from a ticket link.');
+    args = Object.assign({}, args || {});
+    const t = Db.table('Tickets').get(id);
+    if (!t) throw new Error('This ticket no longer exists.');
+    let target = t;
+    for (let i = 0; target.mergedInto && i < 5; i++) target = Db.table('Tickets').get(target.mergedInto) || target;
+    if (method === 'getTicket') args.id = target.id;
+    if (method === 'reply') args = { ticketId: target.id, body: args.body, files: args.files };
+    if (method === 'getAttachment') args.ticketId = target.id;
+    // Act as the ticket's requester, with requester rights only (even if that person is staff).
+    Users._link = Object.assign(Users.virtual(t.requesterEmail), { name: t.requesterName || Users.nameFromEmail(t.requesterEmail), role: 'REQUESTER', via: 'link' });
+    try {
+      const out = Api.dispatch(method, args);
+      if (method === 'bootstrap') out.link = { ticketId: target.id };
+      return out;
+    } finally {
+      Users._link = null;
+    }
   },
 };
 

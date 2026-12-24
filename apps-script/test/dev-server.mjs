@@ -65,6 +65,7 @@ const page = (params) => {
   </script>`;
   const initial = { ...params };
   delete initial.as;
+  if (initial.t) initial.t = hd.g('Links.verify')(initial.t) ? initial.t : 'invalid'; // as doGet does
   return html
     .replace("<?!= include('Styles') ?>", () => fs.readFileSync(path.join(SRC, 'Styles.html'), 'utf8'))
     .replace("<?!= include('App') ?>", () => shim + fs.readFileSync(path.join(SRC, 'App.html'), 'utf8'))
@@ -83,8 +84,10 @@ http
         const { fn, args } = JSON.parse(body);
         try {
           hd.as(url.searchParams.get('as') || '');
-          if (fn !== 'apiCall') throw new Error('Only apiCall is exposed');
-          const out = hd.api(args[0], args[1]);
+          let out;
+          if (fn === 'apiCall') out = hd.api(args[0], args[1]);
+          else if (fn === 'linkCall') out = JSON.parse(JSON.stringify(hd.ctx.linkCall(args[0], args[1], args[2])));
+          else throw new Error('Only apiCall and linkCall are exposed');
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
         } catch (e) {
           res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ message: e.message }));
@@ -94,4 +97,4 @@ http
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(Object.fromEntries(url.searchParams)));
   })
-  .listen(port, () => console.log('Help desk preview on http://localhost:' + port + '/?as=rachel.cohen@beth-tikvah.org'));
+  .listen(port, () => console.log('Ticket link for #1: http://localhost:' + port + '/?t=' + hd.g('Links.token')(1)) || console.log('Help desk preview on http://localhost:' + port + '/?as=rachel.cohen@beth-tikvah.org'));

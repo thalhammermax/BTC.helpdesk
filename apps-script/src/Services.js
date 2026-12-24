@@ -6,6 +6,7 @@ const Users = {
 
   /** The signed-in person (web app runs as the help desk account; this is the visitor). */
   current() {
+    if (Users._link) return Users._link;
     const email = Users.normalize(Session.getActiveUser().getEmail());
     if (!email) throw new Error('Please sign in with your ' + Settings.get().orgDomain + ' Google account.');
     const u = Users.get(email);
@@ -53,7 +54,7 @@ const Users = {
 
   /** Owners are top-level admins (the bootstrapAdmins list, managed on the System page). */
   isOwner(u) {
-    if (!u) return false;
+    if (!u || u.via === 'link') return false;
     const e = Users.normalize(u.email);
     return Settings.get().bootstrapAdmins.indexOf(e) >= 0 || SETUP_OWNERS.map(Users.normalize).indexOf(e) >= 0;
   },

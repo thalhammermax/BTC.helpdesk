@@ -95,9 +95,10 @@ const Notify = {
     }
   },
 
-  layout(title, bodyText, ticket, footer) {
+  /** forRequester: link with a ticket token (opens without signing in) instead of the staff link. */
+  layout(title, bodyText, ticket, footer, forRequester) {
     const esc = Mail.escapeHtml;
-    const link = Settings.ticketUrl(ticket.id);
+    const link = forRequester ? Links.url(ticket.id) : Settings.ticketUrl(ticket.id);
     const html =
       '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222">' +
       '<p style="color:#999;font-size:12px">' + esc(Mail.REPLY_MARKER) + '</p>' +
@@ -121,7 +122,7 @@ const Notify = {
     const body =
       'Hi ' + Notify.firstName(t.requesterName) + ',\n\nThanks for contacting us. Your ticket number is ' + Settings.ref(t.id) +
       '. Our team will get back to you shortly. You can reply to this email to add more information.';
-    const m = Notify.layout('We received your request: ' + t.subject, body, t, 'Please keep the ticket number in the subject when replying.');
+    const m = Notify.layout('We received your request: ' + t.subject, body, t, 'Please keep the ticket number in the subject when replying.', true);
     return Outbound.send({ to: [t.requesterEmail], cc: t.watchers, subject: Notify.subject(t, false), text: m.text, html: m.html, ticket: t, automated: true });
   },
 
@@ -130,7 +131,7 @@ const Notify = {
       const blob = Files.blob(a.fileId);
       return { name: a.name, mimeType: a.mimeType, base64: Utilities.base64Encode(blob.getBytes()) };
     });
-    const m = Notify.layout(author.name + ' replied', msg.body, t, 'Status: ' + t.status.replace('_', ' ').toLowerCase());
+    const m = Notify.layout(author.name + ' replied', msg.body, t, 'Status: ' + t.status.replace('_', ' ').toLowerCase(), true);
     return Outbound.send({
       to: [t.requesterEmail],
       cc: (t.watchers || []).filter((e) => e !== author.email),
@@ -147,7 +148,7 @@ const Notify = {
       status === 'RESOLVED'
         ? 'We believe your request "' + t.subject + '" has been resolved. If anything is still wrong, just reply to this email and the ticket will be reopened.'
         : 'Your request "' + t.subject + '" has been closed. If you need more help, reply to this email to open a follow-up ticket.';
-    const m = Notify.layout('Your ticket has been ' + status.toLowerCase(), body, t, 'Ticket ' + Settings.ref(t.id));
+    const m = Notify.layout('Your ticket has been ' + status.toLowerCase(), body, t, 'Ticket ' + Settings.ref(t.id), true);
     return Outbound.send({ to: [t.requesterEmail], cc: t.watchers, subject: Notify.subject(t, true), text: m.text, html: m.html, ticket: t, automated: true });
   },
 

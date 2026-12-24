@@ -23,6 +23,8 @@ const Settings = {
       ticketPrefix: 'BTC',
       // Leave blank to use this deployment's URL. Used for links in emails.
       webAppUrl: '',
+      // The deployment open to anyone, used for ticket links in requester emails. Blank = PUBLIC_WEB_APP_URL in Code.js.
+      publicUrl: '',
       // Domains staff can sign in from / that count as "internal"
       orgDomain: 'beth-tikvah.org',
       // Only accept new tickets by email from these domains (blank = anyone). Existing users are always accepted.
@@ -108,6 +110,11 @@ const Settings = {
 
   ticketUrl(id) {
     return Settings.appUrl() + '?ticket=' + id;
+  },
+
+  /** The deployment anyone can open (for ticket links). Falls back to the main one. */
+  publicUrl() {
+    return (Settings.get().publicUrl || (typeof PUBLIC_WEB_APP_URL !== 'undefined' && PUBLIC_WEB_APP_URL) || Settings.appUrl()).replace(/\?.*$/, '');
   },
 
   /** Due dates from the priority's targets, or from a rule's custom SLA (override) where it sets hours. */

@@ -27,12 +27,15 @@
     (o.firstResponseHours != null ? o.firstResponseHours + 'h first response' : 'default first response') + ', ' + (o.resolutionHours != null ? o.resolutionHours + 'h resolution' : 'default resolution');
   const size = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 
+  // Opened from a ticket link in an email (no sign-in): everything goes through linkCall with the token.
+  const LINK = (window.HD_INITIAL && window.HD_INITIAL.t) || '';
   function call(method, args) {
     return new Promise((resolve, reject) => {
-      google.script.run
+      const run = google.script.run
         .withSuccessHandler(resolve)
-        .withFailureHandler((e) => reject(e instanceof Error ? e : new Error(e && e.message ? e.message : String(e))))
-        .apiCall(method, args || {});
+        .withFailureHandler((e) => reject(e instanceof Error ? e : new Error(e && e.message ? e.message : String(e))));
+      if (LINK) run.linkCall(LINK, method, args || {});
+      else run.apiCall(method, args || {});
     });
   }
 
@@ -153,7 +156,15 @@
     return name && name.length > 24 && m ? m[1] : name;
   }
 
+  function linkShell() {
+    return (
+      '<header class="linkbar"><div class="brand"><div class="brand-mark">✓</div>' + esc(S.boot.me.helpdeskName) + '</div></header>' +
+      '<main class="main linkmain" id="main"><div class="loading">Loading…</div></main>'
+    );
+  }
+
   function shell() {
+    if (LINK) return linkShell();
     const me = S.boot.me;
     const r = S.route;
     const item = (page, params, text, active) => link(page, params, '<span>' + esc(text) + '</span>', active ? 'active' : '');
@@ -204,11 +215,11 @@
     $('#app').innerHTML = shell();
     const setNav = (open) => {
       document.body.classList.toggle('nav-open', open);
-      $('#menu-btn').setAttribute('aria-expanded', String(open));
+      if ($('#menu-btn')) $('#menu-btn').setAttribute('aria-expanded', String(open));
     };
     setNav(false);
-    $('#menu-btn').onclick = () => setNav(!document.body.classList.contains('nav-open'));
-    $('#drawer-back').onclick = () => setNav(false);
+    if ($('#menu-btn')) $('#menu-btn').onclick = () => setNav(!document.body.classList.contains('nav-open'));
+    if ($('#drawer-back')) $('#drawer-back').onclick = () => setNav(false);
     window.scrollTo(0, 0);
     const main = $('#main');
     const r = S.route;
@@ -448,7 +459,7 @@
         '<input type="file" name="files" multiple style="width:auto;border:none"></div><div class="row">' +
         (staff ? '<select name="status" style="width:auto">' + opts([{ value: '', label: 'Send' }, { value: 'PENDING', label: 'Send & set Pending' }, { value: 'ON_HOLD', label: 'Send & set On hold' }, { value: 'RESOLVED', label: 'Send & Resolve' }], '') + '</select>' : '') +
         '<button class="btn primary" type="submit" id="send">Send</button></div></div></form>';
-    } else composer = '<div class="empty">This ticket is closed. ' + link('new', {}, 'Open a new ticket') + ' if you need more help.</div>';
+    } else composer = LINK ? '<div class="empty">This ticket is closed. Email ' + esc(S.boot.mailbox || 'the help desk') + ' if you need more help.</div>' : '<div class="empty">This ticket is closed. ' + link('new', {}, 'Open a new ticket') + ' if you need more help.</div>';
 
     let side = '';
     if (staff) {
@@ -482,7 +493,7 @@
       side += '<div class="card" style="margin-top:12px"><h3>Activity</h3><div class="timeline">' + d.events.map((e) => '<div><strong>' + esc(e.actor) + '</strong> ' + esc(eventText(e)) + ' <span class="muted">· ' + esc(ago(e.at)) + '</span></div>').join('') + '</div></div>';
 
     main.innerHTML =
-      '<div class="topline"><div><div class="muted small">' + link('tickets', { view: staff ? 'open' : 'requested' }, '← Tickets') + ' · ' + esc(ref(t)) + (t.externalKey ? ' <span class="muted">(Jira ' + esc(t.externalKey) + ')</span>' : '') + '</div><h1 style="margin-top:4px">' + esc(t.subject) + '</h1>' +
+      '<div class="topline"><div><div class="muted small">' + (LINK ? '' : link('tickets', { view: staff ? 'open' : 'requested' }, '← Tickets') + ' · ') + esc(ref(t)) + (t.externalKey ? ' <span class="muted">(Jira ' + esc(t.externalKey) + ')</span>' : '') + '</div><h1 style="margin-top:4px">' + esc(t.subject) + '</h1>' +
       '<div class="row small">' + badge(t.status) + prio(t.priority) + tags(t.tags) + (t.overdue ? '<span class="overdue">Overdue</span>' : '') + '</div></div></div>' +
       '<div class="ticket-layout"><div class="conv">' + msgs + composer + '</div><div>' + side + '</div></div>';
 
@@ -1142,6 +1153,10 @@
   }
 
   async function start() {
+    if (LINK === 'invalid') {
+      $('#app').innerHTML = '<div class="main"><div class="card" style="max-width:520px;margin:10vh auto"><h2>This link doesn’t work</h2><p>The ticket link is incomplete or out of date. Open the most recent email about your ticket, or reply to it.</p></div></div>';
+      return;
+    }
     try {
       await refreshBoot();
     } catch (e) {
@@ -1156,6 +1171,10 @@
       return r;
     };
     S.route = fromParams(window.HD_INITIAL);
+    if (LINK) {
+      S.route = { page: 'ticket', id: S.boot.link.ticketId };
+      return render();
+    }
     try {
       google.script.history.setChangeHandler((e) => {
         S.route = e.state && e.state.page ? e.state : fromParams((e.location && e.location.parameter) || {});
