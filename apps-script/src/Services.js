@@ -354,13 +354,18 @@ const Tickets = {
     if (staff && !internal) {
       if (!ticket.firstResponseAt) patch.firstResponseAt = now;
       patch.status = input.status || (ticket.status === 'NEW' || ticket.status === 'OPEN' ? 'PENDING' : ticket.status);
-      if (!ticket.assigneeEmail) patch.assigneeEmail = author.email;
       patch.lastReplyBy = 'AGENT';
     } else if (staff && internal && input.status) {
       patch.status = input.status;
     } else if (!staff) {
       patch.lastReplyBy = 'REQUESTER';
       if (ticket.status === 'PENDING' || ticket.status === 'ON_HOLD' || (ticket.status === 'RESOLVED' && settings.reopenOnReply)) patch.status = 'OPEN';
+    }
+    // An agent who comments on an unassigned ticket (reply or internal note) takes it.
+    const claimed = staff && !ticket.assigneeEmail && settings.assignOnAgentComment !== false && Users.isStaff(Users.get(author.email));
+    if (claimed) {
+      patch.assigneeEmail = author.email;
+      if (!patch.status && ticket.status === 'NEW') patch.status = 'OPEN';
     }
     if (patch.status === 'RESOLVED' && ticket.status !== 'RESOLVED') patch.resolvedAt = now;
     if (patch.status === 'CLOSED' && ticket.status !== 'CLOSED') patch.closedAt = now;
@@ -369,6 +374,7 @@ const Tickets = {
     const before = ticket.status;
     ticket = Db.table('Tickets').update(ticket.id, patch);
     if (patch.status && patch.status !== before) Tickets.logEvent(ticket.id, author.email, 'status', { from: before, to: patch.status });
+    if (claimed) Tickets.logEvent(ticket.id, author.email, 'assignee', { from: '', to: author.email, reason: 'commented' });
 
     if (staff && !internal) {
       Notify.safe(() => {

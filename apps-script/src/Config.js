@@ -42,6 +42,8 @@ const Settings = {
       sendAcknowledgement: true,
       reopenOnReply: true,
       notifyAgentsOnNew: true,
+      // An agent who replies to or adds a note on an unassigned ticket becomes its assignee.
+      assignOnAgentComment: true,
       // These people get an email about every new ticket, whoever it's assigned to. null = the owners.
       alwaysNotify: null,
       archiveProcessedMail: true,

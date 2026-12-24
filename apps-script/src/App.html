@@ -420,7 +420,7 @@
       case 'auto_assigned': return 'auto-assigned' + (d.rules && d.rules.length ? ' by rule ' + d.rules.map((x) => '“' + x.name + '” (' + x.hits.join(', ') + ')').join(', ') : '') + (d.teamId ? ' → ' + team(d.teamId) : '') + (d.assignee ? ' → ' + name(d.assignee) : '');
       case 'status': return 'changed status ' + label(d.from) + ' → ' + label(d.to) + (d.reason ? ' (' + d.reason + ')' : '');
       case 'priority': return 'changed priority ' + label(d.from) + ' → ' + label(d.to);
-      case 'assignee': return 'assigned to ' + name(d.to);
+      case 'assignee': return d.reason === 'commented' ? 'took the ticket by commenting' : 'assigned to ' + name(d.to);
       case 'team': return 'moved to team ' + team(d.to);
       case 'category': return 'set category ' + cat(d.to);
       case 'subject': return 'renamed the ticket';
@@ -940,6 +940,7 @@
       '<div class="card stack"><h2>Email</h2><label class="field">Only accept new email tickets from these domains (blank = anyone)<input name="allowedDomains" value="' + esc(s.allowedDomains.join(', ')) + '" placeholder="beth-tikvah.org"></label>' +
       '<label class="check"><input type="checkbox" name="sendAcknowledgement"' + (s.sendAcknowledgement ? ' checked' : '') + '> Send an acknowledgement email when a ticket is created</label>' +
       '<label class="check"><input type="checkbox" name="reopenOnReply"' + (s.reopenOnReply ? ' checked' : '') + '> Reopen resolved tickets when the requester replies</label>' +
+      '<label class="check"><input type="checkbox" name="assignOnAgentComment"' + (s.assignOnAgentComment !== false ? ' checked' : '') + '> Assign an unassigned ticket to the first agent who replies or adds a note</label>' +
       '<label class="check"><input type="checkbox" name="notifyAgentsOnNew"' + (s.notifyAgentsOnNew ? ' checked' : '') + '> Email staff about new tickets</label>' +
       '<label class="field">Also email these people about every new ticket, whoever it goes to<textarea name="alwaysNotify" rows="2" placeholder="one email per line">' + esc((s.alwaysNotifyList || []).join('\n')) + '</textarea></label>' +
       '<div class="hint">Leave as is to keep the default: the owners. Clear it to turn these emails off. Every staff email sent (or failed) is listed in the Mail log.</div>' +
@@ -961,6 +962,7 @@
         sendAcknowledgement: f.sendAcknowledgement.checked,
         reopenOnReply: f.reopenOnReply.checked,
         notifyAgentsOnNew: f.notifyAgentsOnNew.checked,
+        assignOnAgentComment: f.assignOnAgentComment.checked,
         alwaysNotify: f.alwaysNotify.value,
         archiveProcessedMail: f.archiveProcessedMail.checked,
         autoCloseDays: f.autoCloseDays.value,

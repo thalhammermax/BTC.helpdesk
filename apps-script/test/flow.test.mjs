@@ -575,3 +575,43 @@ test('staff notifications: owners hear about every new ticket, empty teams fall 
   log = hd.api('mailLog', {});
   assert.ok(log.some((r) => r.status === 'notify-failed' && /too many times/.test(r.note)));
 });
+
+test('an agent who comments on an unassigned ticket takes it', () => {
+  const hd = fresh();
+  hd.as(ADMIN);
+  hd.api('saveTeam', { id: hd.api('listTeams')[0].id, name: 'IT Support', strategy: 'NONE', members: [AGENT1, AGENT2] });
+  hd.as(ANA);
+  const a = hd.api('createTicket', { subject: 'Note first', description: 'x' });
+  const b = hd.api('createTicket', { subject: 'Reply first', description: 'x' });
+  assert.equal(a.assigneeEmail, '');
+
+  // internal note
+  hd.as(AGENT2);
+  hd.api('reply', { ticketId: a.id, body: 'Looking into it', internal: true });
+  let t = hd.api('getTicket', { id: a.id });
+  assert.equal(t.ticket.assigneeEmail, AGENT2);
+  assert.equal(t.ticket.status, 'OPEN');
+  assert.ok(t.events.some((e) => e.type === 'assignee' && e.data.reason === 'commented'));
+
+  // a second agent commenting doesn't take it over
+  hd.as(AGENT1);
+  hd.api('reply', { ticketId: a.id, body: 'Me too', internal: true });
+  assert.equal(hd.api('getTicket', { id: a.id }).ticket.assigneeEmail, AGENT2);
+
+  // public reply
+  hd.api('reply', { ticketId: b.id, body: 'On it' });
+  t = hd.api('getTicket', { id: b.id });
+  assert.equal(t.ticket.assigneeEmail, AGENT1);
+  assert.equal(t.ticket.status, 'PENDING');
+
+  // the requester replying doesn't assign anything; the setting turns it off
+  hd.as(ANA);
+  const c = hd.api('createTicket', { subject: 'Requester only', description: 'x' });
+  hd.api('reply', { ticketId: c.id, body: 'more info' });
+  hd.as(ADMIN);
+  assert.equal(hd.api('getTicket', { id: c.id }).ticket.assigneeEmail, '');
+  hd.api('saveSettings', { assignOnAgentComment: false });
+  hd.as(AGENT1);
+  hd.api('reply', { ticketId: c.id, body: 'note', internal: true });
+  assert.equal(hd.api('getTicket', { id: c.id }).ticket.assigneeEmail, '');
+});
