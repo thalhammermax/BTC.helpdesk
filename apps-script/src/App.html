@@ -1377,7 +1377,7 @@
     if (!a || (!a.state && !a.offer)) return '';
     const st = a.state;
     if (!st)
-      return '<div class="card acct-card" id="acct"><h3 style="margin:0 0 6px">Accounts</h3><p class="muted small" style="margin:0 0 10px">Create the Microsoft account from this request' + (S.boot.entra.google ? '; Google Workspace follows automatically.' : '.') + '</p><button type="button" class="btn primary sm" id="acct-create">Create Microsoft account…</button></div>';
+      return '<div class="card acct-card" id="acct"><h3 style="margin:0 0 6px">Accounts</h3><div id="acct-match"><p class="muted small" style="margin:0">⏳ Checking Microsoft for existing accounts with this name…</p></div></div>';
     const g = st.google;
     const gLine = !S.boot.entra.google
       ? ''
@@ -1388,7 +1388,7 @@
           : '<div class="acct-line"><span class="acct-dot bad"></span><span>Google Workspace: <span class="overdue">' + esc(g.message) + '</span></span></div>';
     return (
       '<div class="card acct-card" id="acct"><h3 style="margin:0 0 8px">Accounts</h3>' +
-      '<div class="acct-line"><span class="acct-dot ok"></span><span>Microsoft: <strong>' + esc(st.upn) + '</strong></span></div><div class="muted small" style="margin:-2px 0 6px 16px">' + esc(st.createdBy) + ' · ' + esc(ago(st.createdAt)) + (st.group ? ' · in ' + esc(st.group) : '') + '</div>' +
+      '<div class="acct-line"><span class="acct-dot ok"></span><span>Microsoft: <strong>' + esc(st.upn) + '</strong></span></div><div class="muted small" style="margin:-2px 0 6px 16px">' + (st.linked ? 'Existing account, linked by ' : 'Created by ') + esc(st.createdBy) + ' · ' + esc(ago(st.createdAt)) + (st.group ? ' · in ' + esc(st.group) : '') + (st.linked ? ' · <a href="#" id="acct-unlink">not them?</a>' : '') + '</div>' +
       gLine +
       '<div class="row" style="margin-top:10px">' + (S.boot.entra.google && !(g && g.ok) ? '<button type="button" class="btn sm" id="acct-prov">' + (g ? 'Retry' : 'Provision') + ' to Google now</button>' : '') +
       ssoMenuHtml('acct-sso') + '<a class="btn sm" target="_blank" rel="noopener" href="https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserProfileMenuBlade/~/overview/userId/' + encodeURIComponent(st.userId) + '">Open in Entra ↗</a></div></div>'
@@ -1418,9 +1418,84 @@
     redrawKeepDraft(main, await call('getTicket', { id: d.ticket.id }));
   }
 
+  /** Search Entra for this person before offering Create, and let the agent pick a match. */
+  async function checkMatches(main, d) {
+    const box = $('#acct-match', main);
+    if (!box) return;
+    let m;
+    try {
+      m = await call('entraMatches', { ticketId: d.ticket.id });
+    } catch (err) {
+      box.innerHTML = '<p class="small overdue" style="margin:0 0 8px">Couldn’t search Microsoft: ' + esc(err.message || err) + '</p><div class="row"><button type="button" class="btn sm" id="acct-recheck">Search again</button><button type="button" class="btn sm" id="acct-create">Create Microsoft account…</button></div>';
+      $('#acct-recheck').onclick = () => {
+        box.innerHTML = '<p class="muted small" style="margin:0">⏳ Checking…</p>';
+        checkMatches(main, d);
+      };
+      wireCreate(main, d);
+      return;
+    }
+    if (!document.body.contains(box)) return;
+    const c = m.candidates;
+    const P = { group: m.group, google: m.google };
+    if (!c.length) {
+      box.innerHTML = '<p class="small" style="margin:0 0 10px"><span class="acct-dot ok" style="display:inline-block;position:static;margin-right:6px"></span>No existing Microsoft account looks like <strong>' + esc(m.name) + '</strong>. ' + (P.google ? 'Create one; Google Workspace follows automatically.' : '') + '</p><button type="button" class="btn primary sm" id="acct-create">Create Microsoft account…</button>';
+      return wireCreate(main, d);
+    }
+    const strong = c.filter((x) => x.strong).length;
+    box.innerHTML =
+      '<p class="small" style="margin:0 0 8px"><strong>' + (strong ? 'Is this ' + esc(m.name) + '?' : 'Possible matches for ' + esc(m.name)) + '</strong> <span class="muted">' + (strong ? 'Microsoft already has ' + (strong === 1 ? 'an account' : strong + ' accounts') + ' like this. Check before creating a new one.' : 'Only the last name matches. Probably someone else.') + '</span></p>' +
+      '<div class="acct-cands">' +
+      c
+        .map(
+          (x) =>
+            '<div class="acct-cand' + (x.strong ? ' strong' : '') + '"><div style="min-width:0"><div><strong>' + esc(x.displayName || x.upn) + '</strong>' + (x.enabled ? '' : ' <span class="pill">sign-in blocked</span>') + '</div>' +
+            '<div class="small" style="overflow-wrap:anywhere">' + esc(x.upn) + '</div>' +
+            '<div class="muted small">' + esc([x.jobTitle, x.department, x.created ? 'created ' + new Date(x.created).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''].filter(Boolean).join(' · ')) + '</div>' +
+            '<div class="muted small">Why: ' + esc(x.reasons.join(', ')) + '</div></div>' +
+            '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-link="' + esc(x.id) + '" data-upn="' + esc(x.upn) + '">This is them</button></div>'
+        )
+        .join('') +
+      '</div><div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="acct-create">None of these — create a new account…</button></div>';
+    box.querySelectorAll('[data-link]').forEach(
+      (b) =>
+        (b.onclick = () => {
+          const form = modal(
+            'Use the existing account',
+            '<p style="margin-top:0">Link <strong>' + esc(b.dataset.upn) + '</strong> to this ticket. Nothing in Microsoft changes except, if you tick it, the group below.</p>' +
+              (P.group ? '<label class="check"><input type="checkbox" name="addToGroup" checked> Add them to <strong>' + esc(P.group) + '</strong>' + (P.google ? ' (so they get Google Workspace)' : '') + '</label>' : '') +
+              '<div class="hint">Then use the SSO menu to send them a new password or reset their sign-in methods if they need it.</div>',
+            async (f) => {
+              const out = await call('entraLink', { ticketId: d.ticket.id, userId: b.dataset.link, addToGroup: !!(f.addToGroup && f.addToGroup.checked) });
+              toast(out.groupError ? 'Linked, but adding to the group failed: ' + out.groupError : 'Linked ' + b.dataset.upn, !!out.groupError);
+              const nd = await call('getTicket', { id: d.ticket.id });
+              redrawKeepDraft(main, nd);
+            },
+            'Link account'
+          );
+          return form;
+        })
+    );
+    wireCreate(main, d);
+  }
+
   function wireAccount(main, d) {
     if ($('#acct-prov')) $('#acct-prov').onclick = () => provisionGoogle(main, d);
     if (d.account && d.account.state) wireSsoMenu('acct-sso', main, d, d.account.state.upn);
+    if ($('#acct-unlink'))
+      $('#acct-unlink').onclick = async (e) => {
+        e.preventDefault();
+        if (!confirm('Unlink ' + d.account.state.upn + ' from this ticket? Nothing changes in Microsoft.')) return;
+        try {
+          await call('entraUnlink', { ticketId: d.ticket.id });
+          redrawKeepDraft(main, await call('getTicket', { id: d.ticket.id }));
+        } catch (err) {
+          fail(err);
+        }
+      };
+    if ($('#acct-match')) checkMatches(main, d);
+  }
+
+  function wireCreate(main, d) {
     const create = $('#acct-create');
     if (!create) return;
     create.onclick = async () => {

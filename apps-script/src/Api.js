@@ -21,6 +21,9 @@ const Api = {
     entraCreate: 'staff',
     entraProvision: 'staff',
     entraLookup: 'staff',
+    entraMatches: 'staff',
+    entraLink: 'staff',
+    entraUnlink: 'staff',
     entraResetPassword: 'staff',
     entraMethods: 'staff',
     entraResetMfa: 'staff',
@@ -68,7 +71,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -717,6 +720,15 @@ const Api = {
     /** Not under the write lock: it waits on Microsoft, and takes the lock itself only to record the result. */
     entraProvision(user, a) {
       return Entra.provision(user, a);
+    },
+    entraMatches(user, a) {
+      return Entra.matches(user, a);
+    },
+    entraLink(user, a) {
+      return Entra.link(user, a);
+    },
+    entraUnlink(user, a) {
+      return Entra.unlink(user, a);
     },
     entraLookup(user, a) {
       return Entra.lookup(user, a);

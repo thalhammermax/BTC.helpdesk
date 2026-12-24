@@ -39,6 +39,17 @@ function setup({ configure = true } = {}) {
       const path = decodeURIComponent(url.replace('https://graph.microsoft.com/v1.0', ''));
       const body = opts.payload ? JSON.parse(opts.payload) : null;
       let m;
+      if ((m = path.match(/^\/users\?.*\$search="displayName:([^"]+)" AND "displayName:([^"]+)"/))) {
+        assert.equal(opts.headers.ConsistencyLevel, 'eventual');
+        const has = (u, w) => String(u.displayName || '').toLowerCase().indexOf(w.toLowerCase()) >= 0;
+        return res(200, { value: g.users.filter((u) => has(u, m[1]) && has(u, m[2])) });
+      }
+      if ((m = path.match(/^\/users\?.*otherMails\/any\(x:x eq '([^']+)'\)/))) return res(200, { value: g.users.filter((u) => (u.otherMails || []).indexOf(m[1]) >= 0) });
+      if ((m = path.match(/^\/users\?.*surname eq '([^']+)'/))) return res(200, { value: g.users.filter((u) => u.surname === m[1]) });
+      if ((m = path.match(/^\/users\/(u\w+)\?\$select=id,displayName,userPrincipalName$/))) {
+        const u = g.users.find((x) => x.id === m[1]);
+        return u ? res(200, u) : res(404, { error: { code: 'Request_ResourceNotFound', message: 'not found' } });
+      }
       if ((m = path.match(/^\/users\?.*startswith\((userPrincipalName|mail),'([^']+)'\)/))) return res(200, { value: g.users.filter((u) => String(u[m[1]] || '').startsWith(m[2])) });
       if (/^\/roleManagement\//.test(path) && !can('RoleManagement.Read.Directory')) return res(403, { error: { code: 'Authorization_RequestDenied', message: 'Insufficient privileges to complete the operation.' } });
       if ((m = path.match(/^\/roleManagement\/directory\/roleAssignments\?.*principalId eq '(\w+)'/))) return res(200, { value: (g.roleAssign[m[1]] || []).map((n) => ({ roleDefinition: { displayName: n } })) });
@@ -341,4 +352,43 @@ test('SAFEGUARD: agents cannot reset passwords or MFA of admins, eligible admins
   assert.equal(g.patched, null);
   hd.as(ADMIN);
   assert.match(hd.api('testEntra').permissions[1], /✗ Password resets — missing RoleManagement\.Read\.Directory/);
+});
+
+test('before creating, the card searches Microsoft for this person; an existing account can be linked instead', () => {
+  const { hd, g, t } = setup();
+  g.users.splice(0, g.users.length);
+  g.users.push(
+    { id: 'u71', displayName: 'Noa Katz', givenName: 'Noa', surname: 'Katz', userPrincipalName: 'noa.katz@beth-tikvah.org', jobTitle: 'Volunteer', accountEnabled: false, otherMails: [] },
+    { id: 'u72', displayName: 'N. Katz-Levi', surname: 'Katz-Levi', userPrincipalName: 'nkl@beth-tikvah.org', otherMails: ['noa@gmail.com'] },
+    { id: 'u73', displayName: 'Ari Katz', surname: 'Katz', userPrincipalName: 'ari.katz@beth-tikvah.org', otherMails: [] }
+  );
+  const m = hd.api('entraMatches', { ticketId: t.id });
+  assert.equal(m.name, 'Noa Katz');
+  assert.deepEqual(m.candidates.map((c) => c.upn), ['noa.katz@beth-tikvah.org', 'nkl@beth-tikvah.org', 'ari.katz@beth-tikvah.org']);
+  assert.deepEqual(m.candidates[0].reasons, ['name matches', 'sign-in starts noa.katz', 'same last name']);
+  assert.equal(m.candidates[0].enabled, false);
+  assert.deepEqual(m.candidates[1].reasons, ['has their personal email']);
+  assert.equal(m.candidates[2].strong, false, 'a last-name-only match is weak');
+  assert.equal(m.group, 'Google Workspace users');
+
+  // link the existing account and add it to the Google group
+  const out = hd.api('entraLink', { ticketId: t.id, userId: 'u71', addToGroup: true });
+  assert.equal(out.state.upn, 'noa.katz@beth-tikvah.org');
+  assert.equal(out.state.linked, true);
+  assert.ok(g.members.indexOf('u71') >= 0);
+  const d = hd.api('getTicket', { id: t.id });
+  assert.equal(d.account.state.upn, 'noa.katz@beth-tikvah.org');
+  assert.ok(d.events.some((e) => e.type === 'ms_account_linked'));
+
+  // linked by mistake → unlink, and the search is offered again
+  hd.api('entraUnlink', { ticketId: t.id });
+  assert.equal(hd.api('getTicket', { id: t.id }).account.state, null);
+  assert.throws(() => hd.api('entraUnlink', { ticketId: t.id }), /Only a linked/);
+
+  // nobody like them
+  g.users.splice(0, g.users.length);
+  assert.deepEqual(hd.api('entraMatches', { ticketId: t.id }).candidates, []);
+  // requesters can't search the directory
+  hd.as(VP);
+  assert.throws(() => hd.api('entraMatches', { ticketId: t.id }));
 });

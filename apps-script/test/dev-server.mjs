@@ -23,6 +23,16 @@ hd.ctx.UrlFetchApp = {
     const method = String((opts && opts.method) || 'get').toLowerCase();
     let m;
     if (/login\.microsoftonline/.test(url)) return ok(200, { access_token: 'tok', expires_in: 3600 });
+    const dir = [
+      { id: 'd1', displayName: 'Noa Katz', surname: 'Katz', userPrincipalName: 'noa.katz@beth-tikvah.org', jobTitle: 'Volunteer', department: 'Religious school', accountEnabled: false, createdDateTime: '2023-08-14T12:00:00Z' },
+      { id: 'd2', displayName: 'Ari Katz', surname: 'Katz', userPrincipalName: 'ari.katz@beth-tikvah.org', jobTitle: 'Board member', accountEnabled: true, createdDateTime: '2021-02-01T12:00:00Z' },
+    ];
+    if ((m = path.match(/\$search="displayName:([^"]+)" AND "displayName:([^"]+)"/))) return ok(200, { value: dir.filter((u) => u.displayName.includes(m[1]) && u.displayName.includes(m[2])) });
+    if (/otherMails\/any/.test(path)) return ok(200, { value: [] });
+    if ((m = path.match(/surname eq '([^']+)'/))) return ok(200, { value: dir.filter((u) => u.surname === m[1]) });
+    if ((m = path.match(/^\/users\/(d\d)\?/))) return ok(200, dir.find((u) => u.id === m[1]));
+    if (/members\/\$ref$/.test(path)) return ok(204, null);
+    if (/givenName/.test(path) && (m = path.match(/startswith\(userPrincipalName,'([^']+)'\)/))) return ok(200, { value: dir.filter((u) => u.userPrincipalName.startsWith(m[1])) });
     if ((m = path.match(/startswith\((userPrincipalName|mail),'([^']+)'\)/))) return ok(200, { value: msUsers.filter((u) => u.userPrincipalName.startsWith(m[2])) });
     if ((m = path.match(/^\/users\/([^/?]+@[^/?]+)\?/))) return m[1].startsWith('nobody') ? ok(404, { error: { message: 'not found' } }) : ok(200, { id: 'ux', userPrincipalName: m[1], displayName: m[1].split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), accountEnabled: true });
     if (method === 'patch' || /revokeSignInSessions$/.test(path)) return ok(204, null);

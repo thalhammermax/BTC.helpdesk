@@ -253,20 +253,116 @@ const Entra = {
   /** What the help desk has done in Microsoft for this ticket (from the activity history). */
   state(ticketId) {
     const ev = Db.table('Events')
-      .filter((e) => e.ticketId === Number(ticketId) && (e.type === 'ms_account_created' || e.type === 'ms_google_provisioned'))
+      .filter((e) => e.ticketId === Number(ticketId) && /^ms_(account_created|account_linked|account_unlinked|google_provisioned)$/.test(e.type))
       .sort((x, y) => (x.at < y.at ? -1 : 1));
-    const created = ev.filter((e) => e.type === 'ms_account_created').pop();
-    if (!created) return null;
-    const g = ev.filter((e) => e.type === 'ms_google_provisioned' && e.at >= created.at).pop();
+    const last = ev.filter((e) => e.type !== 'ms_google_provisioned').pop();
+    if (!last || last.type === 'ms_account_unlinked') return null;
+    const g = ev.filter((e) => e.type === 'ms_google_provisioned' && e.at >= last.at).pop();
     return {
-      userId: created.data.userId,
-      upn: created.data.upn,
-      displayName: created.data.displayName,
-      createdAt: created.at,
-      createdBy: created.actor ? Users.displayName(created.actor) : '',
-      group: created.data.group || '',
+      userId: last.data.userId,
+      upn: last.data.upn,
+      displayName: last.data.displayName,
+      linked: last.type === 'ms_account_linked',
+      createdAt: last.at,
+      createdBy: last.actor ? Users.displayName(last.actor) : '',
+      group: last.data.group || '',
       google: g ? { ok: !!g.data.ok, message: g.data.message || '', at: g.at } : null,
     };
+  },
+
+  /**
+   * Existing Entra accounts that might be this person, strongest first. Looks for the name in display names,
+   * sign-in addresses starting firstname.lastname, the personal email on file, and (weaker) the same last name.
+   */
+  matches(user, a) {
+    const t = Tickets.get(a.ticketId);
+    Entra.token();
+    const s = Entra.suggest(t);
+    const sel = '$select=id,displayName,givenName,surname,userPrincipalName,mail,otherMails,jobTitle,department,accountEnabled,createdDateTime&$top=25';
+    const q = (v) => String(v || '').replace(/'/g, "''").replace(/"/g, '');
+    const found = {};
+    const add = (list, reason, strong) =>
+      (list || []).forEach((u) => {
+        const m = (found[u.id] = found[u.id] || { user: u, reasons: [], strong: false });
+        if (m.reasons.indexOf(reason) < 0) m.reasons.push(reason);
+        if (strong) m.strong = true;
+      });
+    const get = (path, advanced) => {
+      try {
+        return (Entra.graph('get', '/users?' + sel + path, null, advanced ? { headers: { ConsistencyLevel: 'eventual' } } : {}) || {}).value || [];
+      } catch (e) {
+        if (e.code === 403) throw e;
+        return [];
+      }
+    };
+    const first = s.givenName.trim();
+    const last = s.surname.trim();
+    if (first && last) {
+      add(get('&$search=' + encodeURIComponent('"displayName:' + q(first) + '" AND "displayName:' + q(last) + '"') + '&$count=true', true), 'name matches', true);
+      const local = [Entra.namePart(first), Entra.namePart(last)].join('.');
+      add(get('&$filter=' + encodeURIComponent("startswith(userPrincipalName,'" + q(local) + "')")), 'sign-in starts ' + local, true);
+    }
+    const pe = String(s.personalEmail || '').trim().toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pe)) add(get('&$filter=' + encodeURIComponent("otherMails/any(x:x eq '" + q(pe) + "')") + '&$count=true', true), 'has their personal email', true);
+    if (last) add(get('&$filter=' + encodeURIComponent("surname eq '" + q(last) + "'")), 'same last name', false);
+    const list = Object.keys(found)
+      .map((id) => found[id])
+      .sort((x, y) => (y.strong ? 1 : 0) - (x.strong ? 1 : 0) || y.reasons.length - x.reasons.length)
+      .slice(0, 8)
+      .map((m) => ({
+        id: m.user.id,
+        displayName: m.user.displayName || '',
+        upn: m.user.userPrincipalName,
+        jobTitle: m.user.jobTitle || '',
+        department: m.user.department || '',
+        enabled: m.user.accountEnabled !== false,
+        created: m.user.createdDateTime || '',
+        reasons: m.reasons,
+        strong: m.strong,
+      }));
+    let group = '';
+    const c = Entra.config();
+    if (list.length && c.groupId) {
+      try {
+        const g = Entra.graph('get', '/groups/' + encodeURIComponent(c.groupId) + '?$select=displayName', null, { allow404: true });
+        group = g ? g.displayName : '';
+      } catch (e) {
+        group = '';
+      }
+    }
+    return { name: [first, last].filter(Boolean).join(' '), candidates: list, group, google: !!c.googleAppId };
+  },
+
+  /** "This is them": attach an existing account to the ticket, optionally adding it to the Google group. */
+  link(user, a) {
+    const t = Tickets.get(a.ticketId);
+    const c = Entra.config();
+    const u = Entra.graph('get', '/users/' + encodeURIComponent(a.userId) + '?$select=id,displayName,userPrincipalName', null, { allow404: true });
+    if (!u) throw new Error('That account no longer exists in Entra.');
+    let groupName = '';
+    let groupError = '';
+    if (a.addToGroup && c.groupId) {
+      try {
+        Entra.graph('post', '/groups/' + encodeURIComponent(c.groupId) + '/members/$ref', { '@odata.id': 'https://graph.microsoft.com/v1.0/directoryObjects/' + u.id });
+      } catch (e) {
+        if (!/already exist/i.test(e.graph || '')) groupError = e.message;
+      }
+      if (!groupError) {
+        const g = Entra.graph('get', '/groups/' + encodeURIComponent(c.groupId) + '?$select=displayName', null, { allow404: true });
+        groupName = g ? g.displayName : c.groupId;
+      }
+    }
+    Tickets.logEvent(t.id, user.email, 'ms_account_linked', { userId: u.id, upn: u.userPrincipalName, displayName: u.displayName, group: groupName, groupError });
+    return { state: Entra.state(t.id), groupError };
+  },
+
+  /** Undo a link made by mistake (created accounts stay). */
+  unlink(user, a) {
+    const t = Tickets.get(a.ticketId);
+    const st = Entra.state(t.id);
+    if (!st || !st.linked) throw new Error('Only a linked existing account can be unlinked.');
+    Tickets.logEvent(t.id, user.email, 'ms_account_unlinked', { upn: st.upn });
+    return { state: null };
   },
 
   /** For the create dialog: suggested values and a free address. */

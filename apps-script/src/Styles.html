@@ -230,6 +230,12 @@ table.list tr.clickable { cursor: pointer; }
 .mn-rule { border-style: dashed; color: var(--text-2); }
 .mn-task { background: #eef8f1; border-color: #bfe3cc; }
 .mn-edge { display: block; font-size: 11px; color: var(--accent); margin: 0 0 3px 2px; }
+/* existing-account matches */
+.acct-cands { display: flex; flex-direction: column; gap: 6px; }
+.acct-cand { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.acct-cand.strong { border-color: var(--accent); background: var(--surface-2); }
+.acct-cand .btn { flex-shrink: 0; }
+.acct-cand .pill { white-space: nowrap; display: inline-block; }
 /* answer codes */
 .codes { padding: 8px 10px; background: var(--surface-2); border-radius: 8px; }
 .kw-extra { opacity: 0.8; font-style: italic; }
