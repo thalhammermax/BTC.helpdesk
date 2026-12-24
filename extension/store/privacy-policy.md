@@ -6,13 +6,7 @@
 
 This policy explains how Beth Tikvah Congregation ("BTC", "we", "us") handles personal information in the apps, browser extensions, accounts and technology services that BTC offers, manages or operates. We call these the "Services". It applies to any BTC Service that links to this page. A Service with its own privacy notice follows that notice where the two differ.
 
-The Services include:
-
-- **BTC Google Workspace accounts** (@beth-tikvah.org email, Drive, Calendar and other Google apps) that BTC provides to staff, clergy, board members and volunteers;
-- **BTC Microsoft accounts** (Microsoft Entra ID), used for sign-in to BTC systems;
-- the **Beth Tikvah Congregation Technology Help Desk**, a web app for asking for and providing technology help;
-- the **Beth Tikvah Congregation Technology Help Desk Chrome extension**;
-- other apps and devices BTC sets up and manages for its community.
+Examples include the email, file and sign-in accounts BTC provides to staff, clergy, board members and volunteers, BTC's technology help desk, and its Chrome extension (see section 5).
 
 ## 1. Information we collect
 
@@ -32,7 +26,7 @@ We collect only what we need to provide and support the Services.
 
 - Ticket history: status, who worked on it, and when.
 - Account administration records: for example, that an account was created, reactivated or had its password or sign-in methods reset, and by whom.
-- Basic sign-in and security logs kept by Google and Microsoft as part of their services.
+- Basic sign-in and security logs kept by our cloud providers as part of their services.
 
 **Information from your browser, only when you choose to share it**
 
@@ -61,10 +55,9 @@ We collect only what we need to provide and support the Services.
 - **BTC's technology help desk staff and administrators** see help requests and account information to do their work. Access is limited by role. Requesters see only their own requests.
 - **People included on a request**, such as someone CC'd because a request was made for them, receive updates about that request.
 - **Service providers** that host or process information for us under their own terms and security commitments:
-  - **Google** (Google Workspace, including Google Apps Script, Sheets, Drive and Gmail) stores BTC accounts, help desk data and attachments.
-  - **Microsoft** (Microsoft Entra ID) stores BTC sign-in accounts.
-  - **Password Pusher** (pwpush.com) holds a temporary password for a short, limited time when we send one through a one-time link. The link expires after a set number of days or views.
-  - **Remote support tools** (for example, Splashtop) are used only when you ask for help and start a session yourself.
+  - **cloud providers** (such as Google and Microsoft) that host BTC's email, files, accounts and help desk;
+  - **a secure link service** that holds a temporary password briefly when we send one through a one-time link, which expires after a set number of days or views;
+  - **remote support tools**, used only when you ask for help and start a session yourself.
 - **When required by law**, or to protect the safety, rights or property of BTC or others.
 
 We do not share personal information with anyone else, and we never sell it.
@@ -73,7 +66,7 @@ We do not share personal information with anyone else, and we never sell it.
 
 - **Account information:** kept while the account is active, and for a reasonable period after it is closed so BTC can transfer or recover files and meet its record-keeping needs.
 - **Help desk tickets and attachments:** kept as BTC's record of technology support until an administrator deletes them.
-- **Temporary passwords:** never stored by BTC. Password Pusher links expire automatically.
+- **Temporary passwords:** never stored by BTC. One-time links expire automatically.
 
 ## 5. The Chrome extension
 
@@ -107,7 +100,7 @@ This stays on your computer and is deleted when the extension is removed. Everyt
 
 ## 6. Security
 
-We protect information with the security features of Google Workspace and Microsoft Entra ID, including:
+We protect information with the security features of our cloud providers' platforms, including:
 
 - role-based access to the help desk;
 - sign-in with BTC accounts;
