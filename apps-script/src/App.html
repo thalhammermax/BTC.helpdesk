@@ -626,6 +626,7 @@
       case 'auto_assigned': return 'auto-assigned' + (d.rules && d.rules.length ? ' by rule ' + d.rules.map((x) => '“' + x.name + '” (' + x.hits.join(', ') + ')').join(', ') : '') + (d.teamId ? ' → ' + team(d.teamId) : '') + (d.assignee ? ' → ' + name(d.assignee) : '');
       case 'status': return 'changed status ' + label(d.from) + ' → ' + label(d.to) + (d.reason ? ' (' + d.reason + ')' : '');
       case 'priority': return 'changed priority ' + label(d.from) + ' → ' + label(d.to);
+      case 'remote_sos': return 'sent Splashtop SOS instructions';
       case 'password_link': return 'shared a password link (' + d.views + ' view' + (d.views > 1 ? 's' : '') + ' / ' + d.days + ' day' + (d.days > 1 ? 's' : '') + (d.passphrase ? ', with passphrase' : '') + ')';
       case 'assignee': return d.reason === 'commented' ? 'took the ticket by commenting' : 'assigned to ' + name(d.to);
       case 'team': return 'moved to team ' + team(d.to);
@@ -663,6 +664,7 @@
         '<textarea name="body" placeholder="' + (staff ? 'Write a reply… it will be emailed to ' + esc(t.requesterName) : 'Add a reply or more details…') + '"></textarea>' +
         '<div class="composer-foot"><div class="row">' +
         (staff && B.canned.length ? '<select id="canned" style="width:auto">' + opts(B.canned.map((c) => ({ value: c.id, label: c.title })), '', 'Insert canned response…') + '</select>' : '') +
+        (staff && B.sos && !closed ? '<button type="button" class="btn sm" id="sos" title="Add Splashtop SOS instructions to the reply">🛟 SOS</button>' : '') +
         (staff && B.pwpush && B.pwpush.enabled ? '<button type="button" class="btn sm" id="pwpush" title="Share a password as a link that expires">🔑 Password link</button>' : '') +
         '<input type="file" name="files" multiple style="width:auto;border:none"></div><div class="row">' +
         (staff ? '<select name="status" style="width:auto">' + opts([{ value: '', label: 'Send' }, { value: 'PENDING', label: 'Send & set Pending' }, { value: 'ON_HOLD', label: 'Send & set On hold' }, { value: 'RESOLVED', label: 'Send & Resolve' }], '') + '</select>' : '') +
@@ -731,6 +733,17 @@
           e.target.value = '';
         };
       if ($('#pwpush')) $('#pwpush').onclick = () => passwordLinkModal(t, $('textarea', form));
+      if ($('#sos'))
+        $('#sos').onclick = () => {
+          const replyTab = $('[data-mode=reply]', form);
+          if (replyTab && mode !== 'reply') replyTab.click(); // instructions go to the requester
+          const ta = $('textarea', form);
+          const msg = S.boot.sos.message.replace(/\{link\}/g, S.boot.sos.url).replace(/\{name\}/g, t.requesterName.split(' ')[0]);
+          ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, '\n\n') : '') + msg;
+          ta.focus();
+          call('logSos', { ticketId: t.id }).catch(() => {});
+          toast('SOS instructions added. Send the reply, then enter their code in your Splashtop app.');
+        };
       form.onsubmit = async (e) => {
         e.preventDefault();
         const body = $('textarea', form).value.trim();
@@ -1158,6 +1171,12 @@
       '<label class="field">Ignore mail received before (yyyy/mm/dd)<input name="mailStartDate" value="' + esc(s.mailStartDate) + '" placeholder="2026/12/24" style="max-width:160px"></label>' +
       '<label class="field">Auto-close resolved tickets after (days, 0 = never)<input name="autoCloseDays" inputmode="numeric" value="' + s.autoCloseDays + '" style="max-width:120px"></label>' +
       '</div>' +
+      '<div class="card"><h2>Splashtop SOS</h2><div class="stack">' +
+      '<label class="check"><input type="checkbox" name="sosEnabled"' + (s.sosEnabled !== false ? ' checked' : '') + '> Show the 🛟 SOS button in the agent reply box</label>' +
+      '<label class="field">SOS download link<input name="sosUrl" value="' + esc(s.sosUrl || 'https://sos.splashtop.com') + '"></label>' +
+      '<label class="field">Instructions added to the reply<textarea name="sosMessage" rows="5" placeholder="' + esc(s.sosDefaultMessage) + '">' + esc(s.sosMessage || '') + '</textarea></label>' +
+      '<div class="hint"><span class="kw">{link}</span> = the SOS link, <span class="kw">{name}</span> = the requester’s first name. Leave blank to use the default shown.</div>' +
+      '</div></div>' +
       '<div class="card"><h2>Password links (Password Pusher)</h2><div class="stack">' +
       '<label class="check"><input type="checkbox" name="pwpushEnabled"' + (s.pwpushEnabled !== false ? ' checked' : '') + '> Agents can share passwords as expiring links</label>' +
       '<label class="field">Password Pusher address<input name="pwpushUrl" value="' + esc(s.pwpushUrl || 'https://pwpush.com') + '" placeholder="https://pwpush.com"></label>' +
@@ -1185,6 +1204,9 @@
         alwaysNotify: f.alwaysNotify.value,
         archiveProcessedMail: f.archiveProcessedMail.checked,
         autoCloseDays: f.autoCloseDays.value,
+        sosEnabled: f.sosEnabled.checked,
+        sosUrl: f.sosUrl.value.trim(),
+        sosMessage: f.sosMessage.value,
         pwpushEnabled: f.pwpushEnabled.checked,
         pwpushUrl: f.pwpushUrl.value.trim(),
         pwpushViews: f.pwpushViews.value,

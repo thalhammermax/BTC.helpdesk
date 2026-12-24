@@ -1,6 +1,8 @@
 /** Constants and settings (settings are stored as JSON in Script Properties). */
 const HD = {
   STATUSES: ['NEW', 'OPEN', 'PENDING', 'ON_HOLD', 'RESOLVED', 'CLOSED'],
+  SOS_MESSAGE:
+    'So I can see your screen and help:\n1. Go to {link} and click the download button.\n2. Open the Splashtop SOS app it downloads.\n3. Tell me the 9-digit code it shows (reply to this email, or call me).\nI can only see your screen while the SOS window is open, and you can close it at any time.',
   OPEN_STATUSES: ['NEW', 'OPEN', 'PENDING', 'ON_HOLD'],
   PRIORITIES: ['LOW', 'NORMAL', 'HIGH', 'URGENT'],
   ROLES: ['REQUESTER', 'AGENT', 'ADMIN'],
@@ -40,6 +42,10 @@ const Settings = {
       },
       autoCloseDays: 7,
       // Password Pusher links for agents
+      // Splashtop SOS: a button that adds download-and-code instructions to the reply
+      sosEnabled: true,
+      sosUrl: 'https://sos.splashtop.com',
+      sosMessage: '',
       pwpushEnabled: true,
       pwpushUrl: 'https://pwpush.com',
       pwpushDays: 2,
@@ -91,6 +97,10 @@ const Settings = {
     next.pwpushDays = Math.min(90, Math.max(1, Math.round(Number(next.pwpushDays)) || 2));
     next.pwpushViews = Math.min(100, Math.max(1, Math.round(Number(next.pwpushViews)) || 3));
     next.pwpushEnabled = next.pwpushEnabled !== false;
+    next.sosEnabled = next.sosEnabled !== false;
+    next.sosUrl = String(next.sosUrl || 'https://sos.splashtop.com').trim();
+    if (!/^https:\/\/\S+$/i.test(next.sosUrl)) throw new Error('The SOS link must start with https://');
+    next.sosMessage = String(next.sosMessage || '').slice(0, 2000);
     for (const p of HD.PRIORITIES) {
       const t = next.sla[p] || d.sla[p];
       next.sla[p] = { firstResponseHours: Math.max(0, Number(t.firstResponseHours) || 0), resolutionHours: Math.max(0, Number(t.resolutionHours) || 0) };

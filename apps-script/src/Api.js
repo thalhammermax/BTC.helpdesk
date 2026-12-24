@@ -17,6 +17,7 @@ const Api = {
     categories: 'any',
     updateTicket: 'staff',
     pushPassword: 'staff',
+    logSos: 'staff',
     bulkUpdate: 'staff',
     mergeTicket: 'staff',
     dashboard: 'staff',
@@ -50,7 +51,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'logSos', 'pushPassword'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -153,6 +154,7 @@ const Api = {
         priorities: HD.PRIORITIES,
         mailbox: Settings.mailbox(),
         defaultTeamId: staff ? Settings.get().defaultTeamId : '',
+        sos: staff && Settings.get().sosEnabled ? { url: Settings.get().sosUrl, message: Settings.get().sosMessage || HD.SOS_MESSAGE } : null,
         pwpush: staff ? (({ enabled, url, days, views }) => ({ enabled, url, days, views }))(PwPush.config()) : null,
       };
     },
@@ -601,8 +603,16 @@ const Api = {
         sendAsStatus: Outbound.sendAsStatus(),
         alwaysNotifyList: Notify.watchers(),
         pwpushTokenSet: PwPush.config().tokenSet,
+        sosDefaultMessage: HD.SOS_MESSAGE,
         deploymentUrl: ScriptApp.getService().getUrl() || '',
       });
+    },
+
+    /** Note on the ticket that SOS instructions were sent (the session itself runs in Splashtop). */
+    logSos(user, a) {
+      const t = Tickets.get(a.ticketId);
+      Tickets.logEvent(t.id, user.email, 'remote_sos', {});
+      return { ok: true };
     },
 
     pushPassword(user, a) {
