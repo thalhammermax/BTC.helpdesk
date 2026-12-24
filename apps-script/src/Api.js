@@ -13,6 +13,7 @@ const Api = {
     createTicket: 'any',
     reply: 'any',
     getAttachment: 'any',
+    getThumbnails: 'any',
     categories: 'any',
     updateTicket: 'staff',
     bulkUpdate: 'staff',
@@ -321,6 +322,34 @@ const Api = {
       if (!into) throw new Error('No ticket ' + a.intoId + '.');
       const t = Tickets.merge(a.id, into.id, user);
       return Api.methods.getTicket(user, { id: t.id });
+    },
+
+    /** Small previews for a ticket's pictures: {fileId: data URL}. Drive makes the thumbnails. */
+    getThumbnails(user, a) {
+      const t = Tickets.get(a.ticketId);
+      if (!Tickets.canView(user, t)) throw new Error('You do not have access to this ticket.');
+      const staff = Users.isStaff(user);
+      const visible = {};
+      for (const m of Tickets.messages(t.id)) if (staff || !m.internal) for (const x of m.attachments || []) visible[x.fileId] = x;
+      const out = {};
+      for (const id of (a.fileIds || []).slice(0, 12)) {
+        const meta = visible[id];
+        if (!meta) continue;
+        try {
+          const file = DriveApp.getFileById(id);
+          let blob = null;
+          try {
+            blob = file.getThumbnail(); // null until Drive has made one (new uploads)
+          } catch (e) {
+            blob = null;
+          }
+          if (!blob && meta.size && meta.size <= 1500000) blob = file.getBlob();
+          if (blob) out[id] = 'data:' + (blob.getContentType() || meta.mimeType || 'image/png') + ';base64,' + Utilities.base64Encode(blob.getBytes());
+        } catch (e) {
+          // file gone or unreadable: no preview
+        }
+      }
+      return out;
     },
 
     getAttachment(user, a) {

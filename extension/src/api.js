@@ -26,22 +26,40 @@ async function getJson(url, init) {
   }
 }
 
+// The session token is fixed per person, so it's kept across browser restarts; any call the
+// server rejects refreshes it. Re-checked with the server at least every 12 hours.
+const FRESH_MS = 12 * 60 * 60 * 1000;
+
+/** The remembered session for this help desk, even if due for a re-check, or null. */
+export async function cachedSession() {
+  const cfg = await getConfig();
+  const { session: cached } = await chrome.storage.local.get('session');
+  return cached && cached.url === cfg.webAppUrl ? { data: cached.data, stale: !(cached.expires > Date.now()) } : null;
+}
+
 /** Returns {email, name, isAgent, helpdeskName, token} or throws SignedOutError. */
 export async function session({ refresh = false } = {}) {
   const cfg = await getConfig();
   if (!cfg.complete) throw new Error('The extension is not configured yet.');
   if (!refresh) {
-    const { session: cached } = await chrome.storage.session.get('session');
-    if (cached && cached.url === cfg.webAppUrl && cached.expires > Date.now()) return cached.data;
+    const cached = await cachedSession();
+    if (cached && !cached.stale) return cached.data;
   }
-  const body = await getJson(`${cfg.webAppUrl}?api=session`);
-  if (!body.ok) throw body.code === 401 ? new SignedOutError(body.error) : new Error(body.error);
-  await chrome.storage.session.set({ session: { url: cfg.webAppUrl, data: body.data, expires: Date.now() + 30 * 60 * 1000 } });
+  const body = await getJson(`${cfg.webAppUrl}?api=session`).catch(async (e) => {
+    if (e instanceof SignedOutError) await forget();
+    throw e;
+  });
+  if (!body.ok) {
+    if (body.code === 401) await forget();
+    throw body.code === 401 ? new SignedOutError(body.error) : new Error(body.error);
+  }
+  await chrome.storage.local.set({ session: { url: cfg.webAppUrl, data: body.data, expires: Date.now() + FRESH_MS } });
   return body.data;
 }
 
 export async function forget() {
-  await chrome.storage.session.remove('session');
+  await chrome.storage.local.remove('session');
+  await chrome.storage.session.remove('session').catch(() => {});
 }
 
 /** Call an API method, e.g. api('listTickets', {view: 'requested'}). */

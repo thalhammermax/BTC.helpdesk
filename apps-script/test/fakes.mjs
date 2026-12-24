@@ -288,7 +288,7 @@ export function loadHelpdesk({ mailbox = 'helpdesk@beth-tikvah.org', user = mail
         },
       }),
       getFileById: (id) => {
-        return { getBlob: () => files.get(id), addEditor: (e) => state.shared.push([id, e]) };
+        return { getBlob: () => files.get(id), addEditor: (e) => state.shared.push([id, e]), getThumbnail: () => null };
       },
     },
     Utilities: {

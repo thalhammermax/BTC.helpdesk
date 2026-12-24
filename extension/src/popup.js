@@ -1,4 +1,4 @@
-import { api, forget, session, SignedOutError } from './api.js';
+import { api, cachedSession, forget, session, SignedOutError } from './api.js';
 import { getConfig, ticketUrl } from './config.js';
 
 const $ = (s) => document.querySelector(s);
@@ -20,6 +20,17 @@ async function init() {
   $('#open-web').onclick = () => cfg.webAppUrl && chrome.tabs.create({ url: cfg.webAppUrl });
   $('#open-options').onclick = () => chrome.runtime.openOptionsPage();
   if (!cfg.complete) return show('#view-config');
+  // Open straight away from what we remember; check with the server in the background.
+  const cached = await cachedSession();
+  if (cached) {
+    await main(cached.data);
+    if (cached.stale)
+      session({ refresh: true }).then(
+        (me) => me.email !== cached.data.email && main(me),
+        (e) => e instanceof SignedOutError && show('#view-signin'),
+      );
+    return;
+  }
   await connect(false);
 }
 
@@ -66,11 +77,21 @@ async function main(me) {
     await chrome.storage.local.remove('draft');
   }
 
+  // Categories: show the remembered list now, refresh it quietly.
+  const fillCats = (cats) => {
+    const sel = $('[name=categoryId]');
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">— choose —</option>' + cats.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+    sel.value = keep;
+  };
+  const { categories } = await chrome.storage.local.get('categories');
+  if (categories) fillCats(categories);
   api('categories')
     .then((cats) => {
-      for (const c of cats) $('[name=categoryId]').insertAdjacentHTML('beforeend', `<option value="${esc(c.id)}">${esc(c.name)}</option>`);
+      fillCats(cats);
+      chrome.storage.local.set({ categories: cats.map((c) => ({ id: c.id, name: c.name })) });
     })
-    .catch(() => {});
+    .catch((e) => e instanceof SignedOutError && show('#view-signin'));
 
   document.querySelectorAll('.tabs button').forEach((b) => {
     b.onclick = () => {

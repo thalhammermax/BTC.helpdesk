@@ -27,7 +27,11 @@ const mails = [
   ['Rabbi Stern <rabbi@beth-tikvah.org>', 'New laptop for the education director', 'Our new education director starts January 4. Can we get a laptop set up?'],
   ['Sarah Gold <sarah.gold@beth-tikvah.org>', 'Phone extension 204 has no dial tone', 'Since this morning the handset in room 204 is dead.'],
 ];
-for (const [from, subject, text] of mails) hd.gmail.deliver({ from, to: MAILBOX, subject, text, attachments: subject.includes('printer') ? [{ filename: 'jam-photo.jpg', mimeType: 'image/jpeg', content: 'JPEG' }] : [] });
+// Real pictures (if present) so the image viewer can be tried in the preview.
+const photo = (f) => (fs.existsSync(f) ? [...fs.readFileSync(f)] : [...Buffer.from('JPEG')]);
+const SAMPLE_PHOTOS = (process.env.SAMPLE_PHOTOS || '').split(',').filter(Boolean).map((f, i) => ({ filename: 'jam-photo-' + (i + 1) + '.jpg', mimeType: 'image/jpeg', content: photo(f) }));
+if (!SAMPLE_PHOTOS.length) SAMPLE_PHOTOS.push({ filename: 'jam-photo.jpg', mimeType: 'image/jpeg', content: 'JPEG' });
+for (const [from, subject, text] of mails) hd.gmail.deliver({ from, to: MAILBOX, subject, text, attachments: subject.includes('printer') ? SAMPLE_PHOTOS : [] });
 hd.ctx.processInbox();
 hd.as('rachel.cohen@beth-tikvah.org');
 hd.api('reply', { ticketId: 1, body: 'Thanks Sarah — can you check whether tray 2 has the right paper size (Letter)? I will stop by this afternoon otherwise.' });

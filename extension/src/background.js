@@ -8,7 +8,11 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({ id: 'hd-selection', title: 'Create help desk ticket from “%s”', contexts: ['selection'] });
   chrome.alarms.create('hd-poll', { periodInMinutes: POLL_MINUTES });
 });
-chrome.runtime.onStartup.addListener(() => chrome.alarms.create('hd-poll', { periodInMinutes: POLL_MINUTES }));
+chrome.runtime.onStartup.addListener(() => {
+  chrome.alarms.create('hd-poll', { periodInMinutes: POLL_MINUTES });
+  poll(); // also signs in ahead of time, so the first popup opens instantly
+});
+chrome.runtime.onInstalled.addListener(() => poll());
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const draft = {

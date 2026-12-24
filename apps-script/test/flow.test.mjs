@@ -615,3 +615,24 @@ test('an agent who comments on an unassigned ticket takes it', () => {
   hd.api('reply', { ticketId: c.id, body: 'note', internal: true });
   assert.equal(hd.api('getTicket', { id: c.id }).ticket.assigneeEmail, '');
 });
+
+test('picture previews: only for files the viewer may see', () => {
+  const hd = fresh();
+  hd.gmail.deliver({ from: ANA, to: MAILBOX, subject: 'Screen cracked', text: 'see photo', attachments: [{ filename: 'crack.jpg', mimeType: 'image/jpeg', content: 'JPEGDATA' }] });
+  hd.ctx.processInbox();
+  hd.as(AGENT1);
+  const t = hd.api('getTicket', { id: 1 });
+  const img = t.messages[0].attachments[0];
+  hd.api('reply', { ticketId: 1, body: 'internal pic', internal: true, files: [{ name: 'note.png', mimeType: 'image/png', data: Buffer.from('PNG').toString('base64') }] });
+  const noteImg = hd.api('getTicket', { id: 1 }).messages.find((m) => m.internal).attachments[0];
+  const thumbs = hd.api('getThumbnails', { ticketId: 1, fileIds: [img.fileId, noteImg.fileId, 'nope'] });
+  assert.match(thumbs[img.fileId], /^data:image\/jpeg;base64,/);
+  assert.ok(thumbs[noteImg.fileId]);
+  assert.equal(thumbs.nope, undefined);
+  hd.as(ANA);
+  const mine = hd.api('getThumbnails', { ticketId: 1, fileIds: [img.fileId, noteImg.fileId] });
+  assert.ok(mine[img.fileId]);
+  assert.equal(mine[noteImg.fileId], undefined, 'internal-note pictures stay hidden from the requester');
+  hd.as(BOB);
+  assert.throws(() => hd.api('getThumbnails', { ticketId: 1, fileIds: [img.fileId] }), /access/);
+});

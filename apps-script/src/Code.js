@@ -272,7 +272,7 @@ const Links = {
     return Settings.publicUrl() + '?t=' + Links.token(id);
   },
 
-  METHODS: ['bootstrap', 'getTicket', 'reply', 'getAttachment'],
+  METHODS: ['bootstrap', 'getTicket', 'reply', 'getAttachment', 'getThumbnails'],
 
   dispatch(token, method, args) {
     const id = Links.verify(token);
@@ -285,7 +285,7 @@ const Links = {
     for (let i = 0; target.mergedInto && i < 5; i++) target = Db.table('Tickets').get(target.mergedInto) || target;
     if (method === 'getTicket') args.id = target.id;
     if (method === 'reply') args = { ticketId: target.id, body: args.body, files: args.files };
-    if (method === 'getAttachment') args.ticketId = target.id;
+    if (method === 'getAttachment' || method === 'getThumbnails') args.ticketId = target.id;
     // Act as the ticket's requester, with requester rights only (even if that person is staff).
     Users._link = Object.assign(Users.virtual(t.requesterEmail), { name: t.requesterName || Users.nameFromEmail(t.requesterEmail), role: 'REQUESTER', via: 'link' });
     try {

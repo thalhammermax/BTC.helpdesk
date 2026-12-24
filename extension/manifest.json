@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Beth Tikvah Congregation Technology Help Desk",
   "short_name": "BTC Help",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Create and track IT help desk tickets from any page, signed in with your Google Workspace account.",
   "minimum_chrome_version": "116",
   "action": {

@@ -374,10 +374,146 @@
     drawTicket(main, d);
   };
 
+  // Pictures show as thumbnails and open in a viewer; other files download.
+  const isImage = (a) => /^image\/(png|jpe?g|gif|webp|bmp|heic|heif)$/i.test(a.mimeType || '') || /\.(png|jpe?g|gif|webp|bmp|heic|heif)$/i.test(a.name || '');
+
   function attachmentsHtml(ticketId, list) {
     if (!list || !list.length) return '';
-    return '<div class="atts">' + list.map((a) => '<button class="att" data-dl="' + esc(a.fileId) + '" data-ticket="' + ticketId + '">📎 ' + esc(a.name) + ' <span class="muted">' + size(a.size) + '</span></button>').join('') + '</div>';
+    const imgs = list.filter(isImage);
+    const files = list.filter((a) => !isImage(a));
+    return (
+      (imgs.length
+        ? '<div class="thumbs">' +
+          imgs.map((a) => '<button class="thumb" data-view="' + esc(a.fileId) + '" data-ticket="' + ticketId + '" data-name="' + esc(a.name) + '" title="' + esc(a.name) + '"><img alt="' + esc(a.name) + '"><span class="thumb-wait">🖼</span></button>').join('') +
+          '</div>'
+        : '') +
+      (files.length ? '<div class="atts">' + files.map((a) => '<button class="att" data-dl="' + esc(a.fileId) + '" data-ticket="' + ticketId + '">📎 ' + esc(a.name) + ' <span class="muted">' + size(a.size) + '</span></button>').join('') + '</div>' : '')
+    );
   }
+
+  const thumbCache = {};
+  const fullCache = {};
+  async function loadThumbs(root) {
+    const btns = $$('.thumb[data-view]', root);
+    const need = btns.filter((b) => !thumbCache[b.dataset.view]).map((b) => b.dataset.view);
+    const ticketId = btns.length ? Number(btns[0].dataset.ticket) : 0;
+    for (let i = 0; i < need.length; i += 12) {
+      try {
+        Object.assign(thumbCache, await call('getThumbnails', { ticketId, fileIds: need.slice(i, i + 12) }));
+      } catch (e) {
+        /* thumbnails are a nicety; the viewer still works */
+      }
+    }
+    for (const b of btns) {
+      const src = thumbCache[b.dataset.view];
+      if (src) {
+        $('img', b).src = src;
+        b.classList.add('loaded');
+      } else b.classList.add('noprev');
+    }
+  }
+
+  function b64ToUrl(f) {
+    const bin = atob(f.data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: f.mimeType }));
+  }
+
+  /** Full-size image viewer: arrows / ← → to move between the ticket's pictures, Esc or backdrop to close. */
+  function openViewer(btn) {
+    const all = $$('.thumb[data-view]');
+    let i = Math.max(0, all.indexOf(btn));
+    const root = document.createElement('div');
+    root.className = 'viewer';
+    root.innerHTML =
+      '<div class="viewer-bar"><span class="viewer-name"></span><span class="row"><button class="btn sm" data-act="dl">Download</button><button class="iconbtn" data-act="close" aria-label="Close">✕</button></span></div>' +
+      '<div class="viewer-stage"><button class="viewer-nav prev" data-act="prev" aria-label="Previous">‹</button><div class="viewer-img"><div class="loading">Loading…</div></div><button class="viewer-nav next" data-act="next" aria-label="Next">›</button></div>';
+    document.body.appendChild(root);
+    document.body.classList.add('viewer-open');
+    const close = () => {
+      root.remove();
+      document.body.classList.remove('viewer-open');
+      document.removeEventListener('keydown', onKey);
+    };
+    const show = async () => {
+      const b = all[i];
+      const id = b.dataset.view;
+      $('.viewer-name', root).textContent = b.dataset.name + (all.length > 1 ? '  (' + (i + 1) + ' of ' + all.length + ')' : '');
+      $$('.viewer-nav', root).forEach((n) => (n.hidden = all.length < 2));
+      const box = $('.viewer-img', root);
+      if (thumbCache[id]) box.innerHTML = '<img class="preview" src="' + thumbCache[id] + '" alt="">';
+      else box.innerHTML = '<div class="loading">Loading…</div>';
+      try {
+        if (!fullCache[id]) {
+          const f = await call('getAttachment', { ticketId: Number(b.dataset.ticket), fileId: id });
+          fullCache[id] = { url: b64ToUrl(f), name: f.name };
+        }
+        if (all[i] !== b || !root.isConnected) return;
+        const img = new Image();
+        img.alt = b.dataset.name;
+        img.onerror = () => (box.innerHTML = '<div class="viewer-msg">This picture can’t be shown in the browser (e.g. HEIC from an iPhone). Use Download.</div>');
+        img.onload = () => box.replaceChildren(img);
+        img.src = fullCache[id].url;
+      } catch (e) {
+        box.innerHTML = '<div class="viewer-msg">' + esc(e.message) + '</div>';
+      }
+    };
+    const move = (d) => {
+      i = (i + d + all.length) % all.length;
+      show();
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') close();
+      if (e.key === 'ArrowLeft') move(-1);
+      if (e.key === 'ArrowRight') move(1);
+    };
+    document.addEventListener('keydown', onKey);
+    root.addEventListener('click', async (e) => {
+      const act = e.target.closest('[data-act]');
+      if (!act) {
+        if (e.target === root || e.target.classList.contains('viewer-stage') || e.target.classList.contains('viewer-img')) close();
+        return;
+      }
+      if (act.dataset.act === 'close') close();
+      if (act.dataset.act === 'prev') move(-1);
+      if (act.dataset.act === 'next') move(1);
+      if (act.dataset.act === 'dl') {
+        const b = all[i];
+        try {
+          if (!fullCache[b.dataset.view]) {
+            const f = await call('getAttachment', { ticketId: Number(b.dataset.ticket), fileId: b.dataset.view });
+            fullCache[b.dataset.view] = { url: b64ToUrl(f), name: f.name };
+          }
+          const a = document.createElement('a');
+          a.href = fullCache[b.dataset.view].url;
+          a.download = fullCache[b.dataset.view].name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } catch (err) {
+          fail(err);
+        }
+      }
+    });
+    // swipe left/right on phones
+    let x0 = null;
+    root.addEventListener('touchstart', (e) => (x0 = e.touches[0].clientX), { passive: true });
+    root.addEventListener('touchend', (e) => {
+      if (x0 == null) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      if (Math.abs(dx) > 50) move(dx < 0 ? 1 : -1);
+      x0 = null;
+    });
+    show();
+  }
+
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.thumb[data-view]');
+    if (!b) return;
+    e.preventDefault();
+    openViewer(b);
+  });
 
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-dl]');
@@ -496,6 +632,7 @@
       '<div class="topline"><div><div class="muted small">' + (LINK ? '' : link('tickets', { view: staff ? 'open' : 'requested' }, '← Tickets') + ' · ') + esc(ref(t)) + (t.externalKey ? ' <span class="muted">(Jira ' + esc(t.externalKey) + ')</span>' : '') + '</div><h1 style="margin-top:4px">' + esc(t.subject) + '</h1>' +
       '<div class="row small">' + badge(t.status) + prio(t.priority) + tags(t.tags) + (t.overdue ? '<span class="overdue">Overdue</span>' : '') + '</div></div></div>' +
       '<div class="ticket-layout"><div class="conv">' + msgs + composer + '</div><div>' + side + '</div></div>';
+    loadThumbs(main);
 
     // composer
     const form = $('#composer');
