@@ -629,6 +629,8 @@
       case 'status': return 'changed status ' + label(d.from) + ' → ' + label(d.to) + (d.reason ? ' (' + d.reason + ')' : '');
       case 'priority': return 'changed priority ' + label(d.from) + ' → ' + label(d.to);
       case 'remote_sos': return 'sent Splashtop SOS instructions';
+      case 'ms_account_created': return 'created Microsoft account ' + d.upn + (d.group ? ' (added to ' + d.group + ')' : '') + (d.groupError ? ' — couldn’t add to the group: ' + d.groupError : '');
+      case 'ms_google_provisioned': return d.ok ? 'provisioned the account to Google Workspace' : 'tried to provision to Google Workspace: ' + d.message;
       case 'task_done': return 'completed task “' + d.title + '”';
       case 'task_reopened': return 'reopened task “' + d.title + '”';
       case 'task_added': return 'added task “' + d.title + '”';
@@ -714,8 +716,9 @@
     main.innerHTML =
       '<div class="topline"><div><div class="muted small">' + (LINK ? '' : link('tickets', { view: staff ? 'open' : 'requested' }, '← Tickets') + ' · ') + esc(ref(t)) + (t.externalKey ? ' <span class="muted">(Jira ' + esc(t.externalKey) + ')</span>' : '') + '</div><h1 style="margin-top:4px">' + esc(t.subject) + '</h1>' +
       '<div class="row small">' + badge(t.status) + prio(t.priority) + tags(t.tags) + (t.overdue ? '<span class="overdue">Overdue</span>' : '') + '</div></div></div>' +
-      '<div class="ticket-layout"><div class="conv">' + (staff ? '' : progressHtml(d.taskSummary)) + msgs + composer + '</div><div>' + (staff && !LINK && !t.mergedInto ? tasksCardHtml(d) : '') + side + '</div></div>';
+      '<div class="ticket-layout"><div class="conv">' + (staff ? '' : progressHtml(d.taskSummary)) + msgs + composer + '</div><div>' + (staff && !LINK && !t.mergedInto ? accountCardHtml(d) + tasksCardHtml(d) : '') + side + '</div></div>';
     wireTasks(main, d);
+    wireAccount(main, d);
     loadThumbs(main);
 
     // composer
@@ -1362,6 +1365,156 @@
       '</ul>' +
       '<form class="row task-add" id="task-add" style="flex-wrap:nowrap;margin-top:8px"><input name="title" placeholder="Add a task…" style="flex:1"><button class="btn sm" type="submit">Add</button></form></div>'
     );
+  }
+
+  // ---------- Microsoft account (Entra) → Google Workspace ----------
+  function accountCardHtml(d) {
+    const a = d.account;
+    if (!a || (!a.state && !a.offer)) return '';
+    const st = a.state;
+    if (!st)
+      return '<div class="card acct-card" id="acct"><h3 style="margin:0 0 6px">Accounts</h3><p class="muted small" style="margin:0 0 10px">Create the Microsoft account from this request' + (S.boot.entra.google ? '; Google Workspace follows automatically.' : '.') + '</p><button type="button" class="btn primary sm" id="acct-create">Create Microsoft account…</button></div>';
+    const g = st.google;
+    const gLine = !S.boot.entra.google
+      ? ''
+      : !g
+        ? '<div class="acct-line"><span class="acct-dot wait"></span><span>Google Workspace: <span id="acct-g">not provisioned yet</span></span></div>'
+        : g.ok
+          ? '<div class="acct-line"><span class="acct-dot ok"></span><span>Google Workspace: provisioned <span class="muted small">· ' + esc(ago(g.at)) + '</span></span></div>'
+          : '<div class="acct-line"><span class="acct-dot bad"></span><span>Google Workspace: <span class="overdue">' + esc(g.message) + '</span></span></div>';
+    return (
+      '<div class="card acct-card" id="acct"><h3 style="margin:0 0 8px">Accounts</h3>' +
+      '<div class="acct-line"><span class="acct-dot ok"></span><span>Microsoft: <strong>' + esc(st.upn) + '</strong></span></div><div class="muted small" style="margin:-2px 0 6px 16px">' + esc(st.createdBy) + ' · ' + esc(ago(st.createdAt)) + (st.group ? ' · in ' + esc(st.group) : '') + '</div>' +
+      gLine +
+      '<div class="row" style="margin-top:10px">' + (S.boot.entra.google && !(g && g.ok) ? '<button type="button" class="btn sm" id="acct-prov">' + (g ? 'Retry' : 'Provision') + ' to Google now</button>' : '') +
+      '<a class="btn sm" target="_blank" rel="noopener" href="https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserProfileMenuBlade/~/overview/userId/' + encodeURIComponent(st.userId) + '">Open in Entra ↗</a></div></div>'
+    );
+  }
+
+  /** Redraw the ticket without losing what's typed in the reply box. */
+  function redrawKeepDraft(main, nd) {
+    const old = $('#composer textarea', main);
+    const v = old ? old.value : '';
+    drawTicket(main, nd);
+    const ta = $('#composer textarea', main);
+    if (v && ta) ta.value = v;
+  }
+
+  async function provisionGoogle(main, d) {
+    const btn = $('#acct-prov');
+    const line = $('#acct-g');
+    if (btn) busy(btn, 'Provisioning…');
+    if (line) line.textContent = 'provisioning… (this can take up to a minute)';
+    try {
+      const out = await call('entraProvision', { ticketId: d.ticket.id });
+      toast(out.ok ? 'Google Workspace account provisioned' : 'Google provisioning: ' + out.message, !out.ok);
+    } catch (err) {
+      fail(err);
+    }
+    redrawKeepDraft(main, await call('getTicket', { id: d.ticket.id }));
+  }
+
+  function wireAccount(main, d) {
+    if ($('#acct-prov')) $('#acct-prov').onclick = () => provisionGoogle(main, d);
+    const create = $('#acct-create');
+    if (!create) return;
+    create.onclick = async () => {
+      const done = busy(create, 'Checking names…');
+      let p;
+      try {
+        p = await call('entraPreview', { ticketId: d.ticket.id });
+      } catch (err) {
+        fail(err);
+        return done();
+      }
+      done();
+      const P = S.boot.pwpush;
+      const form = modal(
+        'Create Microsoft account',
+        '<div class="grid2"><label class="field">First name<input name="givenName" value="' + esc(p.givenName) + '" required></label><label class="field">Last name<input name="surname" value="' + esc(p.surname) + '" required></label></div>' +
+          '<label class="field">Display name<input name="displayName" value="' + esc(p.displayName) + '"></label>' +
+          '<label class="field">Sign-in address<div class="row" style="flex-wrap:nowrap;gap:4px"><input name="local" value="' + esc(p.local) + '" style="flex:1" autocomplete="off" spellcheck="false"><span class="muted">@' + esc(p.domain) + '</span></div></label>' +
+          '<div class="hint" id="acct-local-hint">' + (p.note ? esc(p.note) : p.local && !/\d$/.test(p.local) ? '✓ Available' : p.local ? 'The plain name is taken, so a number was added after the last name.' : '') + '</div>' +
+          '<div class="grid2"><label class="field">Job title<input name="jobTitle" value="' + esc(p.jobTitle) + '"></label><label class="field">Department<input name="department" value="' + esc(p.department) + '"></label>' +
+          '<label class="field">Employee type<input name="employeeType" value="' + esc(p.employeeType) + '" placeholder="e.g. Staff, Contractor"></label><label class="field">Mobile phone<input name="mobilePhone" value="' + esc(p.mobilePhone) + '"></label></div>' +
+          '<label class="field">Personal email (saved as their alternate email)<input name="personalEmail" value="' + esc(p.personalEmail) + '"></label>' +
+          (P && P.enabled ? '<label class="check"><input type="checkbox" name="passwordLink" checked> Put the temporary password in a Password Pusher link</label>' : '') +
+          '<div class="hint">They’ll be asked to choose their own password at first sign-in. No license is assigned.' + (p.group ? ' They’ll be added to <strong>' + esc(p.group) + '</strong>' + (p.google ? ', then provisioned to Google Workspace straight away.' : '.') : '') + '</div>',
+        async (f) => {
+          const out = await call('entraCreate', {
+            ticketId: d.ticket.id,
+            givenName: f.givenName.value,
+            surname: f.surname.value,
+            displayName: f.displayName.value,
+            local: f.local.value,
+            jobTitle: f.jobTitle.value,
+            department: f.department.value,
+            employeeType: f.employeeType.value,
+            mobilePhone: f.mobilePhone.value,
+            personalEmail: f.personalEmail.value,
+            passwordLink: f.passwordLink ? f.passwordLink.checked : false,
+          });
+          setTimeout(() => accountCreated(main, d, out), 0);
+        },
+        'Create account',
+      );
+      // keep the display name and address in step while typing names
+      let touched = false;
+      const nameToLocal = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+      form.local.addEventListener('input', () => ((touched = true), ($('#acct-local-hint').textContent = 'Checked again when you create it; a number is added if it’s taken.')));
+      const sync = () => {
+        form.displayName.value = (form.givenName.value.trim() + ' ' + form.surname.value.trim()).trim();
+        if (!touched) {
+          form.local.value = [nameToLocal(form.givenName.value), nameToLocal(form.surname.value)].filter(Boolean).join('.');
+          $('#acct-local-hint').textContent = 'Checked when you create it; a number is added after the last name if it’s taken.';
+        }
+      };
+      form.givenName.addEventListener('input', sync);
+      form.surname.addEventListener('input', sync);
+    };
+  }
+
+  function accountCreated(main, d, out) {
+    const secret = out.link
+      ? '<label class="field">Temporary password link<div class="row" style="flex-wrap:nowrap"><input value="' + esc(out.link) + '" readonly style="flex:1"><button type="button" class="btn sm" data-copy="' + esc(out.link) + '">Copy</button></div></label>'
+      : '<label class="field">Temporary password <span class="muted small">(shown once — not saved anywhere)</span><div class="row" style="flex-wrap:nowrap"><input value="' + esc(out.password) + '" readonly style="flex:1;font-family:ui-monospace,Menlo,monospace"><button type="button" class="btn sm" data-copy="' + esc(out.password) + '">Copy</button></div></label>' +
+        (out.linkError ? '<div class="hint overdue">Couldn’t make a password link: ' + esc(out.linkError) + '</div>' : '');
+    const form = modal(
+      '✓ Account created',
+      '<div><strong>' + esc(out.displayName) + '</strong><br><span class="kw">' + esc(out.upn) + '</span></div>' + secret +
+        (out.groupError ? '<div class="hint overdue">Couldn’t add them to the group: ' + esc(out.groupError) + '. Add them in Entra, then provision to Google.</div>' : out.group ? '<div class="hint">Added to ' + esc(out.group) + '.' + (S.boot.entra.google ? ' Provisioning to Google Workspace now…' : '') + '</div>' : '') +
+        '<label class="check"><input type="checkbox" name="toReply" checked> Add the sign-in details to my reply</label>',
+      async (f) => {
+        if (f.toReply.checked) {
+          const ta = $('#composer textarea', main);
+          const text =
+            'The account for ' + out.displayName + ' is ready.\n\nSign-in: ' + out.upn + '\nTemporary password: ' + (out.link || '[sent separately]') +
+            (out.link ? '\n(The link stops working after it has been viewed a few times or after a few days.)' : '') +
+            '\n\nThey’ll be asked to choose their own password the first time they sign in.';
+          if (ta) {
+            ta.value = (ta.value.trim() ? ta.value.replace(/\s*$/, '\n\n') : '') + text;
+            ta.focus();
+          }
+        }
+      },
+      'Done',
+    );
+    $$('[data-copy]', form).forEach(
+      (b) =>
+        (b.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(b.dataset.copy);
+            toast('Copied');
+          } catch (e) {
+            toast('Select it and copy', true);
+          }
+        }),
+    );
+    // refresh the card, then push to Google in the background
+    call('getTicket', { id: d.ticket.id }).then((nd) => {
+      redrawKeepDraft(main, nd);
+      if (S.boot.entra.google && !out.groupError) provisionGoogle(main, nd);
+    });
   }
 
   function wireTasks(main, d) {
@@ -2371,8 +2524,38 @@
       (s.pwpushTokenSet ? '<label class="check"><input type="checkbox" name="pwpushTokenClear"> Remove the saved token</label>' : '') +
       '<div class="hint">With a token (from your account page on pwpush.com), links are created under your account so you can see and expire them there, and each is labelled with its ticket number. Without one, links are anonymous. Passwords are never stored in the help desk.</div>' +
       '</div></div>' +
+      '<div class="card"><h2>Microsoft accounts (Entra → Google Workspace)</h2><div class="stack">' +
+      '<label class="check"><input type="checkbox" name="msEnabled"' + (s.msEnabled ? ' checked' : '') + '> Agents can create Microsoft accounts from access requests</label>' +
+      '<div class="grid2"><label class="field">Directory (tenant) ID<input name="msTenantId" value="' + esc(s.msTenantId || '') + '" placeholder="00000000-0000-…" autocomplete="off"></label>' +
+      '<label class="field">Application (client) ID<input name="msClientId" value="' + esc(s.msClientId || '') + '" placeholder="00000000-0000-…" autocomplete="off"></label></div>' +
+      '<label class="field">Client secret<input name="msClientSecret" type="password" autocomplete="off" placeholder="' + (s.msSecretSet ? 'saved — leave blank to keep, type a new one to replace' : 'the secret’s Value (not its ID)') + '"></label>' +
+      (s.msSecretSet ? '<label class="check"><input type="checkbox" name="msSecretClear"> Remove the saved secret</label>' : '') +
+      '<label class="field">Account domain<input name="msDomain" value="' + esc(s.msDomain || '') + '" placeholder="beth-tikvah.org"></label>' +
+      '<div class="grid2"><label class="field">Group for new accounts (object ID)<input name="msGroupId" value="' + esc(s.msGroupId || '') + '" placeholder="the group assigned to the Google Workspace app"></label>' +
+      '<label class="field">Google Workspace enterprise app (object ID)<input name="msGoogleAppId" value="' + esc(s.msGoogleAppId || '') + '" placeholder="for provision on demand"></label></div>' +
+      '<div class="row"><button type="button" class="btn sm" id="ms-test">Test connection</button><span class="hint">Save first, then test.</span></div><div id="ms-test-out" class="hint"></div>' +
+      '<details class="hint"><summary>How to set this up in Entra (about 10 minutes)</summary><ol style="padding-left:18px;line-height:1.6">' +
+      '<li><strong>App registration:</strong> entra.microsoft.com → App registrations → New registration → name it “BTC Help Desk” (single tenant, no redirect URI). Copy the <em>Application (client) ID</em> and <em>Directory (tenant) ID</em> into the boxes above.</li>' +
+      '<li><strong>Permissions:</strong> API permissions → Add → Microsoft Graph → <em>Application permissions</em>: <span class="kw">User.ReadWrite.All</span>, <span class="kw">GroupMember.ReadWrite.All</span>, <span class="kw">Synchronization.ReadWrite.All</span>. Then click <em>Grant admin consent</em>.</li>' +
+      '<li><strong>Secret:</strong> Certificates &amp; secrets → New client secret (e.g. 24 months) → copy its <em>Value</em> into Client secret above. Put a reminder in your calendar before it expires.</li>' +
+      '<li><strong>Group:</strong> Groups → New group → Security, e.g. “Google Workspace users”. Copy its <em>Object ID</em> above. Then Enterprise applications → your Google Workspace app → Users and groups → Add user/group → add that group.</li>' +
+      '<li><strong>Google app:</strong> on that enterprise app’s Overview, copy its <em>Object ID</em> above. Under Provisioning, make sure Scope is “Sync only assigned users and groups”.</li>' +
+      '<li>Tick the box at the top, save settings, and press Test connection.</li></ol></details>' +
+      '<div class="hint">The secret is kept in the script’s private settings, never in the spreadsheet or the browser. Temporary passwords go into a Password Pusher link (or are shown once to the agent) and are never saved. No licenses are assigned.</div>' +
+      '</div></div>' +
       '<div class="card"><h2>SLA targets (hours)</h2><table class="list"><thead><tr><th>Priority</th><th>First response</th><th>Resolution</th></tr></thead><tbody>' + sla + '</tbody></table><div class="hint" style="margin-top:6px">Calendar hours. 0 = no target. Overdue tickets are flagged and the assignee (or team) gets one reminder email.</div></div>' +
       '<div><button class="btn primary" type="submit">Save settings</button></div></form>';
+    $('#ms-test').onclick = async () => {
+      const done = busy($('#ms-test'), 'Testing…');
+      const out = $('#ms-test-out');
+      try {
+        const r2 = await call('testEntra');
+        out.innerHTML = ['✓ ' + r2.signIn, r2.group, r2.google].map((x) => '<div>' + esc(x) + '</div>').join('');
+      } catch (err) {
+        out.innerHTML = '<span class="overdue">' + esc(err.message || err) + '</span>';
+      }
+      done();
+    };
     $('#settings').onsubmit = async (e) => {
       e.preventDefault();
       const f = e.target;
@@ -2399,6 +2582,9 @@
         mailStartDate: f.mailStartDate.value.trim(),
         sla: {},
       };
+      Object.assign(patch, { msEnabled: f.msEnabled.checked, msTenantId: f.msTenantId.value.trim(), msClientId: f.msClientId.value.trim(), msDomain: f.msDomain.value.trim(), msGroupId: f.msGroupId.value.trim(), msGoogleAppId: f.msGoogleAppId.value.trim() });
+      if (f.msSecretClear && f.msSecretClear.checked) patch.msClientSecret = '';
+      else if (f.msClientSecret.value.trim()) patch.msClientSecret = f.msClientSecret.value.trim();
       if (f.pwpushTokenClear && f.pwpushTokenClear.checked) patch.pwpushToken = '';
       else if (f.pwpushToken.value.trim()) patch.pwpushToken = f.pwpushToken.value.trim();
       for (const p of B.priorities) patch.sla[p] = { firstResponseHours: f['sla-' + p + '-first'].value, resolutionHours: f['sla-' + p + '-res'].value };

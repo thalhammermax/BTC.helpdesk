@@ -46,6 +46,13 @@ const Settings = {
       sosEnabled: true,
       sosUrl: 'https://sos.splashtop.com',
       sosMessage: '',
+      // Microsoft Entra: create accounts from access requests (secret kept in script properties)
+      msEnabled: false,
+      msTenantId: '',
+      msClientId: '',
+      msDomain: 'beth-tikvah.org',
+      msGroupId: '',
+      msGoogleAppId: '',
       pwpushEnabled: true,
       pwpushUrl: 'https://pwpush.com',
       pwpushDays: 2,
@@ -97,6 +104,15 @@ const Settings = {
     next.pwpushDays = Math.min(90, Math.max(1, Math.round(Number(next.pwpushDays)) || 2));
     next.pwpushViews = Math.min(100, Math.max(1, Math.round(Number(next.pwpushViews)) || 3));
     next.pwpushEnabled = next.pwpushEnabled !== false;
+    next.msEnabled = !!next.msEnabled;
+    const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    for (const k of ['msTenantId', 'msClientId', 'msGroupId', 'msGoogleAppId', 'msDomain']) next[k] = String(next[k] || '').trim();
+    next.msDomain = next.msDomain.toLowerCase().replace(/^@/, '');
+    if (next.msTenantId && !guid.test(next.msTenantId) && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(next.msTenantId)) throw new Error('Tenant ID should look like 00000000-0000-0000-0000-000000000000 (Entra → Overview).');
+    if (next.msClientId && !guid.test(next.msClientId)) throw new Error('Client (application) ID should look like 00000000-0000-0000-0000-000000000000.');
+    if (next.msGroupId && !guid.test(next.msGroupId)) throw new Error('Group object ID should look like 00000000-0000-0000-0000-000000000000.');
+    if (next.msGoogleAppId && !guid.test(next.msGoogleAppId)) throw new Error('Google Workspace app object ID should look like 00000000-0000-0000-0000-000000000000.');
+    if (next.msDomain && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(next.msDomain)) throw new Error('Account domain should look like beth-tikvah.org.');
     next.sosEnabled = next.sosEnabled !== false;
     next.sosUrl = String(next.sosUrl || 'https://sos.splashtop.com').trim();
     if (!/^https:\/\/\S+$/i.test(next.sosUrl)) throw new Error('The SOS link must start with https://');

@@ -1,0 +1,421 @@
+/**
+ * Microsoft Entra ID: agents create a new person's Microsoft account from an access-request ticket.
+ * The account is added to the group that the Google Workspace provisioning app syncs, then pushed
+ * to Google straight away with "provision on demand", so the Google account follows within a minute.
+ *
+ * Uses an app registration (client credentials) with these Microsoft Graph application permissions:
+ *   User.ReadWrite.All, GroupMember.ReadWrite.All, Synchronization.ReadWrite.All
+ * The client secret lives only in script properties. The temporary password goes to Password Pusher
+ * (or is shown once to the agent) and is never saved in the help desk.
+ */
+const Entra = {
+  SECRET_KEY: 'MS_CLIENT_SECRET',
+  TOKEN_KEY: 'MS_TOKEN',
+  SYNC_KEY: 'MS_SYNC_IDS',
+  GRAPH: 'https://graph.microsoft.com/v1.0',
+
+  config() {
+    const s = Settings.get();
+    const secretSet = !!PropertiesService.getScriptProperties().getProperty(Entra.SECRET_KEY);
+    const c = {
+      enabled: !!s.msEnabled,
+      tenantId: s.msTenantId || '',
+      clientId: s.msClientId || '',
+      domain: s.msDomain || '',
+      groupId: s.msGroupId || '',
+      googleAppId: s.msGoogleAppId || '',
+      secretSet,
+    };
+    c.ready = c.enabled && !!(c.tenantId && c.clientId && c.domain && secretSet);
+    return c;
+  },
+
+  setSecret(secret) {
+    const props = PropertiesService.getScriptProperties();
+    if (secret === '') props.deleteProperty(Entra.SECRET_KEY);
+    else if (secret) props.setProperty(Entra.SECRET_KEY, String(secret).trim());
+    props.deleteProperty(Entra.TOKEN_KEY);
+  },
+
+  /** Forget the cached token and sync ids (after settings change). */
+  forget() {
+    const props = PropertiesService.getScriptProperties();
+    props.deleteProperty(Entra.TOKEN_KEY);
+    props.deleteProperty(Entra.SYNC_KEY);
+  },
+
+  token() {
+    const c = Entra.config();
+    if (!c.ready) throw new Error('Microsoft account creation is not set up. An admin can set it up in Settings.');
+    const props = PropertiesService.getScriptProperties();
+    const cached = props.getProperty(Entra.TOKEN_KEY);
+    if (cached) {
+      const t = JSON.parse(cached);
+      if (t.exp > Date.now() + 60000 && t.client === c.clientId) return t.token;
+    }
+    let res;
+    try {
+      res = UrlFetchApp.fetch('https://login.microsoftonline.com/' + encodeURIComponent(c.tenantId) + '/oauth2/v2.0/token', {
+        method: 'post',
+        payload: { client_id: c.clientId, client_secret: props.getProperty(Entra.SECRET_KEY), scope: 'https://graph.microsoft.com/.default', grant_type: 'client_credentials' },
+        muteHttpExceptions: true,
+      });
+    } catch (e) {
+      throw new Error('Could not reach Microsoft sign-in. Try again in a moment.');
+    }
+    let body = {};
+    try {
+      body = JSON.parse(res.getContentText());
+    } catch (e) {
+      body = {};
+    }
+    if (res.getResponseCode() !== 200 || !body.access_token) {
+      const why = String(body.error_description || body.error || 'HTTP ' + res.getResponseCode()).split(/\r?\n/)[0];
+      throw new Error('Microsoft rejected the help desk’s sign-in: ' + why.slice(0, 220) + ' Check the tenant ID, client ID and secret in Settings.');
+    }
+    props.setProperty(Entra.TOKEN_KEY, JSON.stringify({ token: body.access_token, exp: Date.now() + (Number(body.expires_in) || 3600) * 1000, client: c.clientId }));
+    return body.access_token;
+  },
+
+  /** Call Microsoft Graph. Returns parsed JSON (or null for 204 / an allowed 404). Throws with Graph's message. */
+  graph(method, path, body, opt) {
+    opt = opt || {};
+    const res = UrlFetchApp.fetch(/^https:/.test(path) ? path : Entra.GRAPH + path, {
+      method,
+      contentType: 'application/json',
+      payload: body == null ? undefined : JSON.stringify(body),
+      headers: Object.assign({ Authorization: 'Bearer ' + Entra.token(), Accept: 'application/json' }, opt.headers || {}),
+      muteHttpExceptions: true,
+    });
+    const code = res.getResponseCode();
+    const text = res.getContentText();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch (e) {
+      data = null;
+    }
+    if (code === 404 && opt.allow404) return null;
+    if (code >= 200 && code < 300) return data;
+    const msg = (data && data.error && (data.error.message || data.error.code)) || 'HTTP ' + code;
+    const err = new Error(code === 403 || /Authorization_RequestDenied|insufficient privileges/i.test(msg) ? 'Microsoft says the help desk app is missing a permission (' + msg + '). Check the API permissions and admin consent on the app registration.' : 'Microsoft: ' + msg);
+    err.code = code;
+    err.graph = msg;
+    throw err;
+  },
+
+  /** "Mary Ann" → "maryann", "O'Brien" → "obrien", "José" → "jose". */
+  namePart(s) {
+    return String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '')
+      .replace(/^-+|-+$/g, '');
+  },
+
+  /** firstname.lastname, then firstname.lastname2, 3… for whatever is already taken (sign-in name or email). */
+  freeAddress(first, last) {
+    const c = Entra.config();
+    const base = [Entra.namePart(first), Entra.namePart(last)].filter(Boolean).join('.');
+    if (!base) throw new Error('Enter a first and last name.');
+    const taken = Entra.takenLike(base);
+    for (let n = 1; n < 100; n++) {
+      const local = n === 1 ? base : base + n;
+      if (taken.indexOf((local + '@' + c.domain).toLowerCase()) < 0) return local;
+    }
+    throw new Error('Could not find a free address for ' + base + '.');
+  },
+
+  /** Every address in Entra that starts with this local part (sign-in names and email addresses). */
+  takenLike(local) {
+    const q = local.replace(/'/g, "''");
+    const out = [];
+    const add = (r) => ((r && r.value) || []).forEach((u) => [u.userPrincipalName, u.mail].concat(u.proxyAddresses || []).forEach((a) => a && out.push(String(a).replace(/^smtp:/i, '').toLowerCase())));
+    add(Entra.graph('get', "/users?$select=userPrincipalName,mail,proxyAddresses&$top=999&$filter=startswith(userPrincipalName,'" + encodeURIComponent(q) + "')"));
+    add(Entra.graph('get', "/users?$select=userPrincipalName,mail,proxyAddresses&$top=999&$filter=startswith(mail,'" + encodeURIComponent(q) + "')"));
+    return out;
+  },
+
+  /** Pull likely values out of the form answers. Agents can change everything before creating. */
+  suggest(ticket) {
+    const a = ticket.answers || {};
+    const type = ticket.typeId ? Db.table('RequestTypes').get(ticket.typeId) : null;
+    const fields = (type && type.fields) || [];
+    const find = (keys, labelRe) => {
+      for (const k of keys) if (a[k] && typeof a[k] === 'string') return a[k].trim();
+      const f = fields.find((x) => labelRe.test(x.label || '') && typeof a[x.key] === 'string' && a[x.key]);
+      return f ? a[f.key].trim() : '';
+    };
+    const first = find(['first_name', 'firstname', 'given_name'], /first\s*name|given name/i);
+    const last = find(['last_name', 'lastname', 'surname', 'family_name'], /last\s*name|surname|family name/i);
+    return {
+      givenName: first,
+      surname: last,
+      displayName: [first, last].filter(Boolean).join(' '),
+      jobTitle: find(['job_title', 'title', 'position'], /job title|position/i),
+      department: find(['department', 'dept'], /department/i),
+      mobilePhone: find(['mobile_phone', 'mobile', 'cell_phone', 'phone'], /mobile|cell/i),
+      personalEmail: find(['personal_email', 'email'], /personal email/i),
+      employeeType: find(['role', 'employee_type', 'type'], /^role$|employee type/i),
+    };
+  },
+
+  /** Does this ticket look like a new-account request (has a first and last name)? */
+  offers(ticket) {
+    if (!ticket.typeId || !ticket.answers) return false;
+    const s = Entra.suggest(ticket);
+    return !!(s.givenName && s.surname);
+  },
+
+  /** What the help desk has done in Microsoft for this ticket (from the activity history). */
+  state(ticketId) {
+    const ev = Db.table('Events')
+      .filter((e) => e.ticketId === Number(ticketId) && (e.type === 'ms_account_created' || e.type === 'ms_google_provisioned'))
+      .sort((x, y) => (x.at < y.at ? -1 : 1));
+    const created = ev.filter((e) => e.type === 'ms_account_created').pop();
+    if (!created) return null;
+    const g = ev.filter((e) => e.type === 'ms_google_provisioned' && e.at >= created.at).pop();
+    return {
+      userId: created.data.userId,
+      upn: created.data.upn,
+      displayName: created.data.displayName,
+      createdAt: created.at,
+      createdBy: created.actor ? Users.displayName(created.actor) : '',
+      group: created.data.group || '',
+      google: g ? { ok: !!g.data.ok, message: g.data.message || '', at: g.at } : null,
+    };
+  },
+
+  /** For the create dialog: suggested values and a free address. */
+  preview(user, a) {
+    const t = Tickets.get(a.ticketId);
+    const c = Entra.config();
+    Entra.token(); // fails clearly if it isn't set up
+    const s = Entra.suggest(t);
+    let local = '';
+    let note = '';
+    try {
+      local = s.givenName && s.surname ? Entra.freeAddress(s.givenName, s.surname) : '';
+    } catch (e) {
+      note = e.message;
+    }
+    let group = '';
+    if (c.groupId) {
+      const g = Entra.graph('get', '/groups/' + encodeURIComponent(c.groupId) + '?$select=displayName', null, { allow404: true });
+      group = g ? g.displayName : '(group not found — check Settings)';
+    }
+    return Object.assign(s, { local, domain: c.domain, group, google: !!c.googleAppId, note, existing: Entra.state(t.id) });
+  },
+
+  randomPassword() {
+    const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!@#$%*?-'];
+    const all = sets.join('');
+    const bytes = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+    const pick = (set, i) => set[parseInt(bytes.substr(i * 2, 2), 16) % set.length];
+    const chars = sets.map((set, i) => pick(set, i));
+    for (let i = 4; i < 16; i++) chars.push(pick(all, i));
+    // shuffle so the character classes aren't always in the same places
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = parseInt(bytes.substr(32 + (i % 16) * 2, 2), 16) % (i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  },
+
+  /**
+   * Create the Microsoft account. a: {ticketId, givenName, surname, displayName, local, jobTitle, department,
+   * mobilePhone, personalEmail, employeeType, passwordLink}. Returns {upn, userId, link?, password?, group}.
+   */
+  create(user, a) {
+    const t = Tickets.get(a.ticketId);
+    const c = Entra.config();
+    if (Entra.state(t.id) && !a.again) throw new Error('A Microsoft account was already created on this ticket.');
+    const givenName = String(a.givenName || '').trim();
+    const surname = String(a.surname || '').trim();
+    if (!givenName || !surname) throw new Error('Enter a first and last name.');
+    const displayName = String(a.displayName || '').trim() || givenName + ' ' + surname;
+    let local = String(a.local || '').trim().toLowerCase();
+    if (!local) local = Entra.freeAddress(givenName, surname);
+    if (!/^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$/.test(local) || /\.\./.test(local)) throw new Error('The sign-in name can use letters, numbers, dots, - and _ (e.g. ' + Entra.namePart(givenName) + '.' + Entra.namePart(surname) + ').');
+    // If the name was taken since the dialog opened, add the next number after the last name.
+    const taken = Entra.takenLike(local.replace(/\d+$/, ''));
+    if (taken.indexOf((local + '@' + c.domain).toLowerCase()) >= 0) {
+      const base = local.replace(/\d+$/, '');
+      for (let n = 2; n < 100 && taken.indexOf((local + '@' + c.domain).toLowerCase()) >= 0; n++) local = base + n;
+    }
+    const password = Entra.randomPassword();
+    const body = {
+      accountEnabled: true,
+      displayName,
+      givenName,
+      surname,
+      mailNickname: local.replace(/[^a-z0-9._-]/g, ''),
+      userPrincipalName: local + '@' + c.domain,
+      passwordProfile: { forceChangePasswordNextSignIn: true, password },
+    };
+    const opt = (k, v, max) => {
+      v = String(v || '').trim();
+      if (v) body[k] = v.slice(0, max || 64);
+    };
+    opt('jobTitle', a.jobTitle, 128);
+    opt('department', a.department, 64);
+    opt('mobilePhone', a.mobilePhone, 64);
+    opt('employeeType', a.employeeType, 64);
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(a.personalEmail || '').trim())) body.otherMails = [String(a.personalEmail).trim()];
+    let created = null;
+    for (let tries = 0; tries < 5 && !created; tries++) {
+      try {
+        created = Entra.graph('post', '/users', body);
+      } catch (e) {
+        // A recently deleted account can still hold the name: move on to the next number.
+        if (/already exists|ObjectConflict/i.test(e.graph || '')) {
+          const base = local.replace(/\d+$/, '');
+          const n = Number((local.match(/(\d+)$/) || [0, 1])[1]) + 1;
+          local = base + n;
+          body.userPrincipalName = local + '@' + c.domain;
+          body.mailNickname = local;
+          continue;
+        }
+        throw e;
+      }
+    }
+    if (!created) throw new Error('Could not find a free sign-in name. Try a different one.');
+    // Into the group the Google Workspace provisioning app syncs.
+    let groupName = '';
+    let groupError = '';
+    if (c.groupId) {
+      try {
+        Entra.graph('post', '/groups/' + encodeURIComponent(c.groupId) + '/members/$ref', { '@odata.id': 'https://graph.microsoft.com/v1.0/directoryObjects/' + created.id });
+        const g = Entra.graph('get', '/groups/' + encodeURIComponent(c.groupId) + '?$select=displayName', null, { allow404: true });
+        groupName = g ? g.displayName : c.groupId;
+      } catch (e) {
+        groupError = e.message;
+      }
+    }
+    Tickets.logEvent(t.id, user.email, 'ms_account_created', { userId: created.id, upn: body.userPrincipalName, displayName, group: groupName, groupError });
+    const out = { upn: body.userPrincipalName, userId: created.id, displayName, group: groupName, groupError, personalEmail: body.otherMails ? body.otherMails[0] : '' };
+    // The password goes to Password Pusher, or back to the agent once. It is never saved.
+    if (a.passwordLink !== false && PwPush.config().enabled) {
+      try {
+        out.link = PwPush.push(user, { payload: password, ticketId: t.id }).url;
+      } catch (e) {
+        out.password = password;
+        out.linkError = e.message;
+      }
+    } else out.password = password;
+    return out;
+  },
+
+  /** The provisioning job and rule of the Google Workspace app (looked up once, then remembered). */
+  syncIds(refresh) {
+    const c = Entra.config();
+    if (!c.googleAppId) throw new Error('Add the Google Workspace enterprise app’s object ID in Settings to provision on demand.');
+    const props = PropertiesService.getScriptProperties();
+    const cached = props.getProperty(Entra.SYNC_KEY);
+    if (cached && !refresh) {
+      const ids = JSON.parse(cached);
+      if (ids.app === c.googleAppId) return ids;
+    }
+    const sp = '/servicePrincipals/' + encodeURIComponent(c.googleAppId) + '/synchronization/jobs';
+    const jobs = (Entra.graph('get', sp) || {}).value || [];
+    if (!jobs.length) throw new Error('The Google Workspace app has no provisioning set up in Entra (Provisioning → Get started).');
+    const job = jobs.find((j) => /google|gsuite|gapps/i.test(j.templateId || '')) || jobs[0];
+    const schema = Entra.graph('get', sp + '/' + encodeURIComponent(job.id) + '/schema') || {};
+    const rules = schema.synchronizationRules || [];
+    const rule = rules.find((r) => /azure|entra/i.test(r.sourceDirectoryName || '') && (r.objectMappings || []).some((m) => /^user$/i.test(m.sourceObjectName || ''))) || rules[0];
+    if (!rule) throw new Error('Could not read the Google Workspace app’s provisioning rules.');
+    const ids = { app: c.googleAppId, jobId: job.id, ruleId: rule.id, status: (job.schedule && job.schedule.state) || '' };
+    props.setProperty(Entra.SYNC_KEY, JSON.stringify(ids));
+    return ids;
+  },
+
+  /** Read provision-on-demand's answer: {ok, message}. */
+  readResult(res) {
+    let info = res && res.value;
+    try {
+      if (typeof info === 'string') info = JSON.parse(info);
+    } catch (e) {
+      info = null;
+    }
+    const steps = [];
+    const walk = (x) => {
+      if (!x || typeof x !== 'object') return;
+      if (Array.isArray(x)) return x.forEach(walk);
+      if (Array.isArray(x.provisioningSteps)) x.provisioningSteps.forEach((s) => steps.push(s));
+      Object.keys(x).forEach((k) => k !== 'provisioningSteps' && typeof x[k] === 'object' && walk(x[k]));
+    };
+    walk(info);
+    const st = (s) => String(s.status || '').toLowerCase();
+    const failed = steps.find((s) => st(s) === 'failure' || st(s) === 'failed');
+    if (failed) return { ok: false, message: String(failed.description || failed.name || 'Provisioning failed').slice(0, 400) };
+    const skipped = steps.find((s) => st(s) === 'skipped');
+    if (skipped) return { ok: false, message: String(skipped.description || 'Skipped: the person is not in scope for the Google Workspace app (check the group is assigned to it).').slice(0, 400) };
+    if (steps.length) {
+      const last = steps[steps.length - 1];
+      return { ok: true, message: String(last.description || 'Sent to Google Workspace').slice(0, 400) };
+    }
+    return { ok: true, message: 'Sent to Google Workspace' };
+  },
+
+  /** Push the account to Google Workspace now. Retries while Entra catches up with a brand-new account. */
+  provision(user, a) {
+    const t = Tickets.get(a.ticketId);
+    const st = Entra.state(t.id);
+    if (!st) throw new Error('Create the Microsoft account first.');
+    let ids = Entra.syncIds();
+    const call = () =>
+      Entra.graph('post', '/servicePrincipals/' + encodeURIComponent(ids.app) + '/synchronization/jobs/' + encodeURIComponent(ids.jobId) + '/provisionOnDemand', {
+        parameters: [{ ruleId: ids.ruleId, subjects: [{ objectId: st.userId, objectTypeName: 'User' }] }],
+      });
+    let result = null;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4 && !result; attempt++) {
+      try {
+        result = Entra.readResult(call());
+        // a brand-new user is sometimes "not found" or "out of scope" for a few seconds
+        if (!result.ok && /not (be )?found|does not exist|scope/i.test(result.message) && attempt < 3) {
+          result = null;
+          if (Utilities.sleep) Utilities.sleep(5000);
+        }
+      } catch (e) {
+        lastErr = e;
+        if (e.code === 404 || /job|rule/i.test(e.graph || '')) ids = Entra.syncIds(true);
+        if (attempt < 3 && Utilities.sleep) Utilities.sleep(4000);
+      }
+    }
+    if (!result) result = { ok: false, message: lastErr ? lastErr.message : 'No answer from Microsoft.' };
+    Db.withLock(() => {
+      Tickets.logEvent(t.id, user.email, 'ms_google_provisioned', result);
+      if (result.ok) {
+        // tick off the matching checklist items
+        Tasks.of(t.id)
+          .filter((k) => !k.done && /\b(create|set up|make)\b.*\baccount\b/i.test(k.title))
+          .forEach((k) => Tasks.update(user, { id: k.id, done: true }));
+      }
+    });
+    return Object.assign({}, result, { state: Entra.state(t.id) });
+  },
+
+  /** Settings → Test connection. */
+  test() {
+    Entra.forget();
+    const c = Entra.config();
+    const out = { signIn: '', group: '', google: '' };
+    Entra.token();
+    out.signIn = 'Signed in to Microsoft';
+    if (c.groupId) {
+      const g = Entra.graph('get', '/groups/' + encodeURIComponent(c.groupId) + '?$select=displayName', null, { allow404: true });
+      out.group = g ? 'New accounts go into “' + g.displayName + '”' : 'Group not found — check the group object ID';
+    } else out.group = 'No group set: new accounts won’t be added to one';
+    if (c.googleAppId) {
+      try {
+        const ids = Entra.syncIds(true);
+        out.google = 'Google Workspace provisioning found' + (ids.status ? ' (status: ' + ids.status + ')' : '');
+      } catch (e) {
+        out.google = e.message;
+      }
+    } else out.google = 'No Google Workspace app set: provision on demand is off';
+    return out;
+  },
+};

@@ -17,6 +17,10 @@ const Api = {
     categories: 'any',
     updateTicket: 'staff',
     pushPassword: 'staff',
+    entraPreview: 'staff',
+    entraCreate: 'staff',
+    entraProvision: 'staff',
+    testEntra: 'admin',
     requestTypes: 'any',
     submitRequest: 'any',
     adminRequestTypes: 'admin',
@@ -60,7 +64,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -175,6 +179,7 @@ const Api = {
         defaultTeamId: staff ? Settings.get().defaultTeamId : '',
         requestTypes: Forms.available(user).map((t) => ({ id: t.id, name: t.name, description: t.description, icon: t.icon })),
         sos: staff && Settings.get().sosEnabled ? { url: Settings.get().sosUrl, message: Settings.get().sosMessage || HD.SOS_MESSAGE } : null,
+        entra: staff ? { ready: Entra.config().ready, google: !!Entra.config().googleAppId } : null,
         pwpush: staff ? (({ enabled, url, days, views }) => ({ enabled, url, days, views }))(PwPush.config()) : null,
       };
     },
@@ -287,7 +292,8 @@ const Api = {
       }
       const tasks = staff ? Tasks.of(t.id).map(Tasks.view) : [];
       const taskSummary = Tasks.summary(t.id);
-      return { ticket: Object.assign(Api.view(t, lk), { mergedIntoRef: t.mergedInto ? Refs.of(t.mergedInto) : '' }), description: t.description, messages, events, request, tasks, taskSummary };
+      const account = staff && Entra.config().ready ? { state: Entra.state(t.id), offer: Entra.offers(t) } : null;
+      return { ticket: Object.assign(Api.view(t, lk), { mergedIntoRef: t.mergedInto ? Refs.of(t.mergedInto) : '' }), description: t.description, messages, events, request, tasks, taskSummary, account };
     },
 
     /** args: {subject, description, priority, categoryId, requesterEmail?, requesterName?, assigneeEmail?, teamId?, tags?, watchers?, sourceUrl?, screenshot?, files[], channel?} */
@@ -635,6 +641,7 @@ const Api = {
         sendAsStatus: Outbound.sendAsStatus(),
         alwaysNotifyList: Notify.watchers(),
         pwpushTokenSet: PwPush.config().tokenSet,
+        msSecretSet: Entra.config().secretSet,
         sosDefaultMessage: HD.SOS_MESSAGE,
         deploymentUrl: ScriptApp.getService().getUrl() || '',
       });
@@ -695,10 +702,27 @@ const Api = {
       return PwPush.push(user, a);
     },
 
+    entraPreview(user, a) {
+      return Entra.preview(user, a);
+    },
+    entraCreate(user, a) {
+      return Entra.create(user, a);
+    },
+    /** Not under the write lock: it waits on Microsoft, and takes the lock itself only to record the result. */
+    entraProvision(user, a) {
+      return Entra.provision(user, a);
+    },
+    testEntra() {
+      return Entra.test();
+    },
+
     saveSettings(user, a) {
       a = Object.assign({}, a);
       if ('pwpushToken' in a) PwPush.setToken(a.pwpushToken); // kept in script properties, never in the sheet
       delete a.pwpushToken;
+      if ('msClientSecret' in a) Entra.setSecret(a.msClientSecret); // script properties only
+      delete a.msClientSecret;
+      Entra.forget();
       delete a.bootstrapAdmins; // owners are managed on the System page, by owners only
       delete a.helpdeskAddress;
       Settings.save(a);

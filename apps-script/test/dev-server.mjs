@@ -13,9 +13,24 @@ const MAILBOX = 'helpdesk@beth-tikvah.org';
 const ACCOUNT = process.env.SCRIPT_ACCOUNT || MAILBOX;
 const hd = loadHelpdesk({ mailbox: ACCOUNT, user: ACCOUNT });
 hd.ctx.setup();
-// Pretend Password Pusher, so the password-link dialog can be tried offline.
+// Pretend Password Pusher and Microsoft (sign-in + Graph), so those dialogs can be tried offline.
+const msUsers = [{ id: 'u0', userPrincipalName: 'noa.katz@beth-tikvah.org' }];
+const ok = (code, body) => ({ getResponseCode: () => code, getHeaders: () => ({}), getContentText: () => (body == null ? '' : JSON.stringify(body)) });
+hd.ctx.Utilities.sleep = (ms) => { const end = Date.now() + Math.min(ms, 800); while (Date.now() < end); };
 hd.ctx.UrlFetchApp = {
-  fetch: () => {
+  fetch: (url, opts) => {
+    const path = decodeURIComponent(String(url).replace('https://graph.microsoft.com/v1.0', ''));
+    const method = String((opts && opts.method) || 'get').toLowerCase();
+    let m;
+    if (/login\.microsoftonline/.test(url)) return ok(200, { access_token: 'tok', expires_in: 3600 });
+    if ((m = path.match(/startswith\((userPrincipalName|mail),'([^']+)'\)/))) return ok(200, { value: msUsers.filter((u) => u.userPrincipalName.startsWith(m[2])) });
+    if (method === 'post' && path === '/users') { const b = JSON.parse(opts.payload); msUsers.push({ id: 'u' + msUsers.length, userPrincipalName: b.userPrincipalName }); return ok(201, { id: 'u' + (msUsers.length - 1) }); }
+    if (/\/members\/\$ref$/.test(path)) return ok(204, null);
+    if (/^\/groups\//.test(path)) return ok(200, { displayName: 'Google Workspace users' });
+    if (/synchronization\/jobs$/.test(path)) return ok(200, { value: [{ id: 'gsuite.1', templateId: 'gsuite', schedule: { state: 'Active' } }] });
+    if (/\/schema$/.test(path)) return ok(200, { synchronizationRules: [{ id: 'r1', sourceDirectoryName: 'Azure Active Directory', objectMappings: [{ sourceObjectName: 'User' }] }] });
+    if (/provisionOnDemand$/.test(path)) return ok(200, { value: JSON.stringify([{ provisioningSteps: [{ name: 'EntryExport', status: 'Success', description: 'User was created in Google Workspace' }] }]) });
+    if (/graph\.microsoft/.test(url)) return ok(404, { error: { message: 'no route ' + path } });
     const tok = Math.random().toString(36).slice(2, 12);
     return { getResponseCode: () => 201, getContentText: () => JSON.stringify({ url_token: tok, html_url: 'https://pwpush.com/p/' + tok }) };
   },
@@ -23,6 +38,7 @@ hd.ctx.UrlFetchApp = {
 
 // sample data
 hd.as('max.thalhammer@beth-tikvah.org');
+if (process.env.ENTRA) hd.api('saveSettings', { msEnabled: true, msTenantId: '00000000-0000-0000-0000-000000000001', msClientId: '00000000-0000-0000-0000-000000000002', msClientSecret: 'preview', msDomain: 'beth-tikvah.org', msGroupId: '00000000-0000-0000-0000-000000000003', msGoogleAppId: '00000000-0000-0000-0000-000000000004' });
 const team = hd.api('listTeams')[0];
 hd.api('saveUser', { email: 'rachel.cohen@beth-tikvah.org', name: 'Rachel Cohen', role: 'AGENT' });
 hd.api('saveUser', { email: 'david.levi@beth-tikvah.org', name: 'David Levi', role: 'AGENT' });

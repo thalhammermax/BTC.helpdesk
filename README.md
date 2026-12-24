@@ -117,3 +117,14 @@ The person who fills in the form is the ticket's requester and gets the updates;
 default team is used, with round-robin as usual. Agents tick tasks off, add their own, or assign them; the
 requester sees only a progress bar. An example "Access request (new account)" is added the first time an admin
 opens Request types.
+
+## Microsoft accounts (Entra → Google Workspace)
+
+On an access-request ticket, agents see an **Accounts** card with **Create Microsoft account…**. The dialog is filled in from the form (sign-in address `firstname.lastname@`, with a number added after the last name if it's taken). Creating it:
+
+1. creates the user in Entra with a temporary password they must change at first sign-in (no license);
+2. adds them to the group assigned to the Google Workspace provisioning app;
+3. puts the password in a Password Pusher link (or shows it once), never saved in the help desk;
+4. runs **provision on demand**, so the Google account follows within a minute, and ticks the "Create … account" task.
+
+Setup (Settings → Microsoft accounts, steps included there): an app registration with Graph application permissions `User.ReadWrite.All`, `GroupMember.ReadWrite.All`, `Synchronization.ReadWrite.All` (admin consent), a client secret (kept in script properties), the group's object ID and the Google Workspace enterprise app's object ID.
