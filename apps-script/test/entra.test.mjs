@@ -434,6 +434,13 @@ test('Google Workspace is searched too: Google-only people can get a Microsoft a
   const out = hd.api('entraCreate', { ticketId: t.id, givenName: 'Noa', surname: 'Katz', local: 'nkatz', attachGoogle: 'nkatz@beth-tikvah.org' });
   assert.equal(out.upn, 'nkatz@beth-tikvah.org');
 
+  // linking someone who is already in Google leaves the provisioning group alone
+  hd.api('entraLink', { ticketId: t.id, userId: 'u81', addToGroup: true });
+  const st = hd.api('getTicket', { id: t.id }).account.state;
+  assert.equal(st.upn, 'ari.katz@beth-tikvah.org');
+  assert.equal(st.inGoogle, true);
+  assert.ok(g.members.indexOf('u81') < 0, 'not added to the group');
+
   // directory sharing off: Microsoft results still come back, with a clear note
   hd.ctx.People.People.searchDirectoryPeople = () => {
     throw new Error('PERMISSION_DENIED: Directory sharing is disabled');

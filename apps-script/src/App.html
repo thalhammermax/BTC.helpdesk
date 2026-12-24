@@ -1381,6 +1381,8 @@
     const g = st.google;
     const gLine = !S.boot.entra.google
       ? ''
+      : st.inGoogle && !g
+        ? '<div class="acct-line"><span class="acct-dot ok"></span><span>Google Workspace: already has an account</span></div>'
       : !g
         ? '<div class="acct-line"><span class="acct-dot wait"></span><span>Google Workspace: <span id="acct-g">not provisioned yet</span></span></div>'
         : g.ok
@@ -1390,7 +1392,7 @@
       '<div class="card acct-card" id="acct"><h3 style="margin:0 0 8px">Accounts</h3>' +
       '<div class="acct-line"><span class="acct-dot ok"></span><span>Microsoft: <strong>' + esc(st.upn) + '</strong></span></div><div class="muted small" style="margin:-2px 0 6px 16px">' + (st.linked ? 'Existing account, linked by ' : 'Created by ') + esc(st.createdBy) + ' · ' + esc(ago(st.createdAt)) + (st.group ? ' · in ' + esc(st.group) : '') + (st.linked ? ' · <a href="#" id="acct-unlink">not them?</a>' : '') + '</div>' +
       gLine +
-      '<div class="row" style="margin-top:10px">' + (S.boot.entra.google && !(g && g.ok) ? '<button type="button" class="btn sm" id="acct-prov">' + (g ? 'Retry' : 'Provision') + ' to Google now</button>' : '') +
+      '<div class="row" style="margin-top:10px">' + (S.boot.entra.google && !(g && g.ok) && !st.inGoogle ? '<button type="button" class="btn sm" id="acct-prov">' + (g ? 'Retry' : 'Provision') + ' to Google now</button>' : '') +
       ssoMenuHtml('acct-sso') + '<a class="btn sm" target="_blank" rel="noopener" href="https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserProfileMenuBlade/~/overview/userId/' + encodeURIComponent(st.userId) + '">Open in Entra ↗</a></div></div>'
     );
   }
@@ -1466,7 +1468,7 @@
             '<div class="small" style="overflow-wrap:anywhere">' + esc(x.upn) + '</div>' +
             '<div class="muted small">' + esc([x.jobTitle, x.department, x.created ? 'created ' + new Date(x.created).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''].filter(Boolean).join(' · ')) + '</div>' +
             '<div class="muted small">Why: ' + esc(x.reasons.join(', ')) + '</div></div>' +
-            '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-link="' + esc(x.id) + '" data-upn="' + esc(x.upn) + '">This is them</button></div>'
+            '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-link="' + esc(x.id) + '" data-upn="' + esc(x.upn) + '"' + (x.inGoogle ? ' data-ingoogle="1"' : '') + '>This is them</button></div>'
         )
         .join('') +
       '</div>' + goHtml + '<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="acct-create">None of these — create a new account…</button></div>' + gErr;
@@ -1475,8 +1477,10 @@
         (b.onclick = () => {
           const form = modal(
             'Use the existing account',
-            '<p style="margin-top:0">Link <strong>' + esc(b.dataset.upn) + '</strong> to this ticket. Nothing in Microsoft changes except, if you tick it, the group below.</p>' +
-              (P.group ? '<label class="check"><input type="checkbox" name="addToGroup" checked> Add them to <strong>' + esc(P.group) + '</strong>' + (P.google ? ' (so they get Google Workspace)' : '') + '</label>' : '') +
+            '<p style="margin-top:0">Link <strong>' + esc(b.dataset.upn) + '</strong> to this ticket. Nothing in Microsoft changes' + (b.dataset.ingoogle ? '.' : ' except, if you tick it, the group below.') + '</p>' +
+              (b.dataset.ingoogle
+                ? '<p class="small muted" style="margin:0">They already have a Google Workspace account, so they won’t be added to ' + (P.group ? '<strong>' + esc(P.group) + '</strong>' : 'the provisioning group') + '.</p>'
+                : P.group ? '<label class="check"><input type="checkbox" name="addToGroup" checked> Add them to <strong>' + esc(P.group) + '</strong>' + (P.google ? ' (so they get Google Workspace)' : '') + '</label>' : '') +
               '<div class="hint">Then use the SSO menu to send them a new password or reset their sign-in methods if they need it.</div>',
             async (f) => {
               const out = await call('entraLink', { ticketId: d.ticket.id, userId: b.dataset.link, addToGroup: !!(f.addToGroup && f.addToGroup.checked) });

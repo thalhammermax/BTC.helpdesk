@@ -268,6 +268,7 @@ const Entra = {
       createdAt: last.at,
       createdBy: last.actor ? Users.displayName(last.actor) : '',
       group: last.data.group || '',
+      inGoogle: !!(last.data && last.data.inGoogle),
       google: g ? { ok: !!g.data.ok, message: g.data.message || '', at: g.at } : null,
     };
   },
@@ -414,7 +415,9 @@ const Entra = {
     if (!u) throw new Error('That account no longer exists in Entra.');
     let groupName = '';
     let groupError = '';
-    if (a.addToGroup && c.groupId) {
+    // Already in Google Workspace → nothing to provision, so leave the provisioning group alone.
+    const inGoogle = !!Entra.googleHas(u.userPrincipalName);
+    if (a.addToGroup && c.groupId && !inGoogle) {
       try {
         Entra.graph('post', '/groups/' + encodeURIComponent(c.groupId) + '/members/$ref', { '@odata.id': 'https://graph.microsoft.com/v1.0/directoryObjects/' + u.id });
       } catch (e) {
@@ -425,7 +428,7 @@ const Entra = {
         groupName = g ? g.displayName : c.groupId;
       }
     }
-    Tickets.logEvent(t.id, user.email, 'ms_account_linked', { userId: u.id, upn: u.userPrincipalName, displayName: u.displayName, group: groupName, groupError });
+    Tickets.logEvent(t.id, user.email, 'ms_account_linked', { userId: u.id, upn: u.userPrincipalName, displayName: u.displayName, group: groupName, groupError, inGoogle });
     return { state: Entra.state(t.id), groupError };
   },
 
