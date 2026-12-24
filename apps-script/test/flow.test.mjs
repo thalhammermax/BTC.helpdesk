@@ -27,7 +27,7 @@ test('setup creates sheets, triggers, seed data and admin', () => {
   hd.ctx.setup();
   hd.ctx.setup(); // idempotent
   const names = hd.spreadsheet().getSheets().map((s) => s.getName());
-  assert.deepEqual(names.sort(), ['Canned', 'Categories', 'Events', 'MailLog', 'Messages', 'Rules', 'Teams', 'Tickets', 'Users']);
+  assert.deepEqual(names.sort(), ['Canned', 'Categories', 'Events', 'MailLog', 'Messages', 'RequestTypes', 'Rules', 'Tasks', 'Teams', 'Tickets', 'Users']);
   assert.deepEqual(hd.triggers.map((t) => t.getHandlerFunction()).sort(), ['hourlyMaintenance', 'processInbox']);
   hd.as(ADMIN);
   assert.equal(hd.api('me').isAdmin, true);

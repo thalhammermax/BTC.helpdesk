@@ -97,3 +97,23 @@ activity log or mail log. The activity log only records that a link was shared a
 Settings → *Password links* sets the server (pwpush.com or a self-hosted copy, https only), the defaults, and an
 optional API token. The token is kept in script properties and never sent to the browser; with it, pushes belong
 to your pwpush.com account (you can see and expire them there) and are labelled with the ticket number.
+
+## Request types (forms with logic and tasks)
+
+Admin → **Request types** defines forms people pick under **New request** (alongside "Problem or question").
+Each request type has:
+
+- **Questions** (short/long text, email, date, number, dropdown, checkboxes, yes/no, section headings). Any question
+  or section can be shown only when earlier answers match (is / is not / includes / is filled in / within N days /
+  more or less than), combined with all/any.
+- **Who can use it**: everyone, or listed emails / `@domain`. Agents and admins can always use every type.
+- **The ticket**: subject template using answer codes like `{first_name}`, default priority, category, team, assignee,
+  tags and CC, plus "resolve automatically when every task is done".
+- **Logic rules**, checked in order (later wins), that set priority, team, assignee, tags or CC from the answers.
+- **Tasks** (optionally conditional, optionally pre-assigned) that become a checklist on the ticket.
+
+The person who fills in the form is the ticket's requester and gets the updates; the form can be about someone else
+(e.g. a new hire with no account yet). Keyword assignment rules don't run on form tickets; without a team the
+default team is used, with round-robin as usual. Agents tick tasks off, add their own, or assign them; the
+requester sees only a progress bar. An example "Access request (new account)" is added the first time an admin
+opens Request types.

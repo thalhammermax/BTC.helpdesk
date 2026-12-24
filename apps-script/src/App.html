@@ -259,6 +259,7 @@
     if (isAgent()) {
       nav += '<div class="nav-section">' + (isAdmin() ? 'Admin' : 'Team') + '</div>';
       if (isAdmin()) nav += item('admin-rules', {}, 'Assignment rules', r.page === 'admin-rules');
+      if (isAdmin()) nav += item('admin-request-types', {}, 'Request types', r.page === 'admin-request-types' || r.page === 'admin-request-type');
       nav += item('admin-teams', {}, 'Teams', r.page === 'admin-teams');
       nav += item('admin-users', {}, 'Users', r.page === 'admin-users');
       nav += item('admin-canned', {}, 'Canned responses', r.page === 'admin-canned');
@@ -345,6 +346,7 @@
     h += sortTh('updatedAt', 'Updated') + '</tr></thead><tbody>';
     for (const t of items) {
       h += '<tr class="clickable" data-open="' + t.id + '">' + (o.select ? '<td class="sel-col"><input type="checkbox" class="sel" value="' + t.id + '"></td>' : '') + '<td class="muted c-id">' + esc(ref(t)) + '</td><td class="c-subj">' + esc(t.subject) + ' ' + tags(t.tags) +
+        (t.tasksTotal ? ' <span class="task-chip' + (t.tasksDone === t.tasksTotal ? ' all' : '') + '" title="Tasks done">☑ ' + t.tasksDone + '/' + t.tasksTotal + '</span>' : '') +
         (t.overdue ? ' <span class="overdue small">overdue</span>' : '') + '</td>';
       if (staff)
         h += '<td class="c-req">' + esc(t.requesterName) + '</td><td class="c-status">' + badge(t.status) + '</td><td class="c-prio">' + prio(t.priority) + '</td><td class="c-asg">' +
@@ -627,6 +629,12 @@
       case 'status': return 'changed status ' + label(d.from) + ' → ' + label(d.to) + (d.reason ? ' (' + d.reason + ')' : '');
       case 'priority': return 'changed priority ' + label(d.from) + ' → ' + label(d.to);
       case 'remote_sos': return 'sent Splashtop SOS instructions';
+      case 'task_done': return 'completed task “' + d.title + '”';
+      case 'task_reopened': return 'reopened task “' + d.title + '”';
+      case 'task_added': return 'added task “' + d.title + '”';
+      case 'task_removed': return 'removed task “' + d.title + '”';
+      case 'tasks_added': return 'added ' + d.count + ' task' + (d.count > 1 ? 's' : '') + ' from the request form';
+      case 'form_rules': return 'applied form rules: ' + (d.rules || []).join(', ');
       case 'password_link': return 'shared a password link (' + d.views + ' view' + (d.views > 1 ? 's' : '') + ' / ' + d.days + ' day' + (d.days > 1 ? 's' : '') + (d.passphrase ? ', with passphrase' : '') + ')';
       case 'assignee': return d.reason === 'commented' ? 'took the ticket by commenting' : 'assigned to ' + name(d.to);
       case 'team': return 'moved to team ' + team(d.to);
@@ -650,6 +658,7 @@
     const msgs = d.messages
       .map(
         (m, i) =>
+          i === 0 && d.request ? requestCardHtml(d, m, t) :
           '<div class="msg' + (m.internal ? ' internal' : '') + (m.fromStaff && !m.internal ? ' staff' : '') + '"><div class="msg-head"><span><strong>' + esc(m.authorName) + '</strong> ' +
           (m.internal ? '· internal note' : i === 0 ? '· opened via ' + esc(label(m.channel)) : m.channel === 'EMAIL' ? '· by email' : '') + '</span><span title="' + esc(when(m.createdAt)) + '">' + esc(ago(m.createdAt)) +
           '</span></div><div class="msg-body">' + esc(m.body) + '</div>' + attachmentsHtml(t.id, m.attachments) + '</div>',
@@ -705,7 +714,8 @@
     main.innerHTML =
       '<div class="topline"><div><div class="muted small">' + (LINK ? '' : link('tickets', { view: staff ? 'open' : 'requested' }, '← Tickets') + ' · ') + esc(ref(t)) + (t.externalKey ? ' <span class="muted">(Jira ' + esc(t.externalKey) + ')</span>' : '') + '</div><h1 style="margin-top:4px">' + esc(t.subject) + '</h1>' +
       '<div class="row small">' + badge(t.status) + prio(t.priority) + tags(t.tags) + (t.overdue ? '<span class="overdue">Overdue</span>' : '') + '</div></div></div>' +
-      '<div class="ticket-layout"><div class="conv">' + msgs + composer + '</div><div>' + side + '</div></div>';
+      '<div class="ticket-layout"><div class="conv">' + (staff ? '' : progressHtml(d.taskSummary)) + msgs + composer + '</div><div>' + (staff && !LINK && !t.mergedInto ? tasksCardHtml(d) : '') + side + '</div></div>';
+    wireTasks(main, d);
     loadThumbs(main);
 
     // composer
@@ -802,11 +812,14 @@
         );
   }
 
-  PAGES.new = async (main) => {
+  PAGES.new = async (main, r) => {
     const B = S.boot;
+    if (r && r.type && r.type !== 'general') return requestForm(main, r.type);
+    if ((!r || !r.type) && (B.requestTypes || []).length) return requestChooser(main);
     const staff = isAgent();
     main.innerHTML =
-      '<h1>New ticket</h1><form class="card stack" id="new" style="max-width:760px">' +
+      ((B.requestTypes || []).length ? '<div class="muted small">' + link('new', {}, '← All requests') + '</div>' : '') +
+      '<h1>' + ((B.requestTypes || []).length ? '💬 Problem or question' : 'New ticket') + '</h1><form class="card stack" id="new" style="max-width:760px">' +
       (staff ? '<div class="grid2"><label class="field">Requester email<input name="requesterEmail" type="email" placeholder="Leave blank for yourself"></label><label class="field">Requester name<input name="requesterName" placeholder="Optional"></label></div>' : '') +
       '<label class="field">Subject<input name="subject" required maxlength="500" placeholder="Short summary, e.g. “Printer in the office won’t print”"></label>' +
       '<label class="field">Description<textarea name="description" required rows="7" placeholder="What happened? What were you trying to do? Any error messages?"></textarea></label>' +
@@ -1100,6 +1113,531 @@
           render();
         }),
     );
+  };
+
+  // ---------- request types (forms with logic) ----------
+  // Same rules as Logic in Forms.js, so fields show and hide as people type.
+  const Logic = {
+    isEmpty: (v) => v == null || v === '' || v === false || (Array.isArray(v) && !v.length),
+    test(c, answers, today) {
+      const v = answers[c.field];
+      const want = String(c.value == null ? '' : c.value).trim().toLowerCase();
+      const str = Array.isArray(v) ? '' : String(v == null ? '' : v).trim().toLowerCase();
+      switch (c.op) {
+        case 'equals': return Array.isArray(v) ? v.length === 1 && String(v[0]).toLowerCase() === want : v === true ? want === 'yes' || want === 'true' : str === want;
+        case 'notEquals': return !Logic.test(Object.assign({}, c, { op: 'equals' }), answers, today);
+        case 'includes': return Array.isArray(v) ? v.some((x) => String(x).toLowerCase() === want) : !!want && str.indexOf(want) >= 0;
+        case 'notIncludes': return !Logic.test(Object.assign({}, c, { op: 'includes' }), answers, today);
+        case 'isSet': return !Logic.isEmpty(v);
+        case 'isNotSet': return Logic.isEmpty(v);
+        case 'withinDays': {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+          return (Date.parse(str + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000 <= Number(c.value || 0);
+        }
+        case 'greaterThan': return str !== '' && Number(str) > Number(c.value);
+        case 'lessThan': return str !== '' && Number(str) < Number(c.value);
+        default: return false;
+      }
+    },
+    passes(g, answers, today) {
+      const list = (g && g.when) || [];
+      if (!list.length) return true;
+      return g.match === 'any' ? list.some((c) => Logic.test(c, answers, today)) : list.every((c) => Logic.test(c, answers, today));
+    },
+  };
+  const todayIso = () => {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  };
+  const OP_LABELS = { equals: 'is', notEquals: 'is not', includes: 'includes', notIncludes: 'doesn’t include', isSet: 'is filled in / ticked', isNotSet: 'is empty / not ticked', withinDays: 'is within (days from today)', greaterThan: 'is more than', lessThan: 'is less than' };
+  const FIELD_TYPE_LABELS = { text: 'Short text', textarea: 'Long text', email: 'Email', date: 'Date', number: 'Number', select: 'Dropdown (pick one)', multiselect: 'Checkboxes (pick any)', checkbox: 'Yes / no tick box', heading: 'Section heading' };
+
+  /** The portal's "what do you need?" page. */
+  function requestChooser(main) {
+    const types = S.boot.requestTypes || [];
+    main.innerHTML =
+      '<h1>New request</h1><p class="muted">What do you need help with?</p><div class="type-grid">' +
+      '<a class="type-card" href="#" data-type="general"><div class="type-icon">💬</div><div><strong>Problem or question</strong><div class="muted small">Something isn’t working, or you need help with technology.</div></div></a>' +
+      types.map((t) => '<a class="type-card" href="#" data-type="' + esc(t.id) + '"><div class="type-icon">' + esc(t.icon || '📋') + '</div><div><strong>' + esc(t.name) + '</strong>' + (t.description ? '<div class="muted small">' + esc(t.description) + '</div>' : '') + '</div></a>').join('') +
+      '</div><p class="hint" style="margin-top:16px">You can also email ' + esc(S.boot.mailbox || 'the help desk') + ' to open a ticket.</p>';
+    $$('[data-type]', main).forEach(
+      (a) =>
+        (a.onclick = (e) => {
+          e.preventDefault();
+          go('new', { type: a.dataset.type });
+        }),
+    );
+  }
+
+  function formFieldHtml(f) {
+    const id = 'q-' + f.key;
+    const req = f.required ? ' <span class="req">*</span>' : '';
+    const help = f.help ? '<div class="hint">' + esc(f.help) + '</div>' : '';
+    if (f.type === 'heading') return '<div class="q q-heading" data-q="' + esc(f.key) + '"><h3>' + esc(f.label) + '</h3>' + help + '</div>';
+    let input;
+    if (f.type === 'textarea') input = '<textarea id="' + id + '" name="' + esc(f.key) + '" rows="3"></textarea>';
+    else if (f.type === 'select') input = '<select id="' + id + '" name="' + esc(f.key) + '"><option value="">— choose —</option>' + f.options.map((o) => '<option>' + esc(o) + '</option>').join('') + '</select>';
+    else if (f.type === 'multiselect') input = '<div class="checks">' + f.options.map((o) => '<label class="check"><input type="checkbox" name="' + esc(f.key) + '" value="' + esc(o) + '"> ' + esc(o) + '</label>').join('') + '</div>';
+    else if (f.type === 'checkbox') return '<div class="q" data-q="' + esc(f.key) + '"><label class="check"><input type="checkbox" name="' + esc(f.key) + '"> ' + esc(f.label) + req + '</label>' + help + '</div>';
+    else input = '<input id="' + id + '" name="' + esc(f.key) + '" type="' + (f.type === 'email' ? 'email' : f.type === 'date' ? 'date' : 'text') + '"' + (f.type === 'number' ? ' inputmode="decimal"' : '') + (f.type === 'email' ? ' autocomplete="off"' : '') + '>';
+    return '<div class="q field" data-q="' + esc(f.key) + '"><label for="' + id + '">' + esc(f.label) + req + '</label>' + input + help + '</div>';
+  }
+
+  function readAnswers(form, fields) {
+    const out = {};
+    for (const f of fields) {
+      if (f.type === 'heading') continue;
+      if (f.type === 'multiselect') out[f.key] = $$('[name="' + f.key + '"]:checked', form).map((x) => x.value);
+      else if (f.type === 'checkbox') out[f.key] = !!(form.elements[f.key] && form.elements[f.key].checked);
+      else out[f.key] = form.elements[f.key] ? form.elements[f.key].value.trim() : '';
+    }
+    return out;
+  }
+
+  /** Show only the questions whose conditions pass; hidden answers count as empty. */
+  function applyVisibility(form, fields) {
+    const raw = readAnswers(form, fields);
+    const visible = {};
+    const today = todayIso();
+    for (const f of fields) {
+      const show = Logic.passes(f.showIf, visible, today);
+      const el = $('[data-q="' + f.key + '"]', form);
+      if (el) el.hidden = !show;
+      if (show && f.type !== 'heading') visible[f.key] = raw[f.key];
+    }
+    return visible;
+  }
+
+  async function requestForm(main, typeId) {
+    const types = await call('requestTypes');
+    const type = types.find((t) => t.id === typeId);
+    if (!type) {
+      main.innerHTML = '<div class="empty">That form isn’t available. ' + link('new', {}, 'Back to all requests') + '</div>';
+      return;
+    }
+    const fields = type.fields || [];
+    main.innerHTML =
+      '<div class="muted small">' + link('new', {}, '← All requests') + '</div><h1>' + esc(type.icon || '📋') + ' ' + esc(type.name) + '</h1>' + (type.description ? '<p class="muted">' + esc(type.description) + '</p>' : '') +
+      '<form class="card stack" id="rq" style="max-width:760px" novalidate>' +
+      fields.map(formFieldHtml).join('') +
+      '<label class="field">CC (optional)<input name="__watchers" placeholder="Others to keep informed, comma separated"></label>' +
+      '<label class="field">Attachments<input type="file" name="__files" multiple></label>' +
+      '<div class="row"><button class="btn primary" type="submit">Submit request</button><span class="hint">You’ll get email updates on this request.</span></div></form>';
+    const form = $('#rq');
+    applyVisibility(form, fields);
+    form.addEventListener('input', () => applyVisibility(form, fields));
+    form.addEventListener('change', () => applyVisibility(form, fields));
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const answers = applyVisibility(form, fields);
+      // friendly check before sending (the server checks again)
+      for (const f of fields) {
+        if (!(f.key in answers) || !f.required || !Logic.isEmpty(answers[f.key])) continue;
+        toast('Please fill in “' + f.label + '”.', true);
+        const el = $('[data-q="' + f.key + '"] input, [data-q="' + f.key + '"] select, [data-q="' + f.key + '"] textarea', form);
+        if (el) el.focus();
+        return;
+      }
+      const done = busy($('button[type=submit]', form), 'Submitting…');
+      try {
+        const files = await readFiles(form.__files);
+        const t = await call('submitRequest', { typeId: type.id, answers, watchers: form.__watchers.value, files });
+        toast('Request ' + ref(t) + ' submitted');
+        go('ticket', { id: t.id });
+      } catch (err) {
+        fail(err);
+        done();
+      }
+    };
+  }
+
+  /** The request's answers, shown in place of the first message. */
+  function requestCardHtml(d, m, t) {
+    const r = d.request;
+    return (
+      '<div class="msg request-card"><div class="msg-head"><span><strong>' + esc(r.icon) + ' ' + esc(r.typeName) + '</strong> · submitted by ' + esc(m.authorName) + '</span><span title="' + esc(when(m.createdAt)) + '">' + esc(ago(m.createdAt)) + '</span></div>' +
+      '<dl class="answers">' + r.rows.map((x) => '<dt>' + esc(x.label) + '</dt><dd>' + esc(x.value) + '</dd>').join('') + '</dl>' +
+      attachmentsHtml(t.id, m.attachments) + '</div>'
+    );
+  }
+
+  function progressHtml(s) {
+    if (!s || !s.total) return '';
+    const pct = Math.round((s.done / s.total) * 100);
+    return '<div class="card progress-card"><div class="row" style="justify-content:space-between"><strong>Progress</strong><span class="muted small">' + s.done + ' of ' + s.total + ' steps done</span></div><div class="bar"><span style="width:' + pct + '%"></span></div></div>';
+  }
+
+  function tasksCardHtml(d) {
+    const list = d.tasks || [];
+    const s = d.taskSummary || { total: 0, done: 0 };
+    const B = S.boot;
+    return (
+      '<div class="card tasks-card" id="tasks"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Tasks</h3>' + (s.total ? '<span class="muted small">' + s.done + ' / ' + s.total + '</span>' : '') + '</div>' +
+      (s.total ? '<div class="bar" style="margin:8px 0 4px"><span style="width:' + Math.round((s.done / s.total) * 100) + '%"></span></div>' : '') +
+      '<ul class="tasks">' +
+      list
+        .map(
+          (x) =>
+            '<li class="' + (x.done ? 'done' : '') + '"><label class="task-check"><input type="checkbox" data-task="' + esc(x.id) + '"' + (x.done ? ' checked' : '') + '><span>' + esc(x.title) + '</span></label>' +
+            '<div class="task-meta muted small">' + (x.done ? '✓ ' + esc(x.doneByName) + ' · ' + esc(ago(x.doneAt)) : x.assigneeName ? '→ ' + esc(x.assigneeName) : '') + '</div>' +
+            '<button type="button" class="task-more" data-task-edit="' + esc(x.id) + '" aria-label="Edit task">⋯</button></li>',
+        )
+        .join('') +
+      '</ul>' +
+      '<form class="row task-add" id="task-add" style="flex-wrap:nowrap;margin-top:8px"><input name="title" placeholder="Add a task…" style="flex:1"><button class="btn sm" type="submit">Add</button></form></div>'
+    );
+  }
+
+  function wireTasks(main, d) {
+    const card = $('#tasks', main);
+    if (!card) return;
+    const t = d.ticket;
+    $$('[data-task]', card).forEach(
+      (cb) =>
+        (cb.onchange = async () => {
+          cb.disabled = true;
+          try {
+            drawTicket(main, await call('updateTask', { id: cb.dataset.task, done: cb.checked }));
+          } catch (err) {
+            fail(err);
+            cb.disabled = false;
+          }
+        }),
+    );
+    $('#task-add', card).onsubmit = async (e) => {
+      e.preventDefault();
+      const title = e.target.title.value.trim();
+      if (!title) return;
+      const done = busy($('button', e.target));
+      try {
+        drawTicket(main, await call('addTask', { ticketId: t.id, title }));
+      } catch (err) {
+        fail(err);
+        done();
+      }
+    };
+    $$('[data-task-edit]', card).forEach(
+      (b) =>
+        (b.onclick = () => {
+          const x = d.tasks.find((k) => k.id === b.dataset.taskEdit);
+          modal(
+            'Edit task',
+            '<label class="field">Task<input name="title" value="' + esc(x.title) + '"></label>' +
+              '<label class="field">Assigned to<select name="assigneeEmail">' + opts(S.boot.agents.map((a) => ({ value: a.email, label: a.name })), x.assigneeEmail, '— nobody —') + '</select></label>' +
+              '<div><button type="button" class="btn sm danger" id="task-del">Delete task</button></div>',
+            async (f) => drawTicket(main, await call('updateTask', { id: x.id, title: f.title.value, assigneeEmail: f.assigneeEmail.value })),
+          );
+          $('#task-del').onclick = async () => {
+            $('#modal-root').innerHTML = '';
+            drawTicket(main, await call('deleteTask', { id: x.id }).catch((err) => (fail(err), d)));
+          };
+        }),
+    );
+  }
+
+  // ---------- admin: request types ----------
+  PAGES['admin-request-types'] = async (main, r, current) => {
+    const list = await call('adminRequestTypes');
+    if (!current()) return;
+    main.innerHTML =
+      '<div class="topline"><h1>Request types</h1><button class="btn primary" id="add">+ New request type</button></div>' +
+      '<p class="muted">Forms people can choose from under <strong>New request</strong>. Each can show questions based on earlier answers, set priority/team/assignee with rules, and add a task checklist for agents.</p>' +
+      (list.length
+        ? '<div class="card" style="padding:0"><table class="list"><thead><tr><th></th><th>Request type</th><th>Fields</th><th>Rules</th><th>Tasks</th><th></th></tr></thead><tbody>' +
+          list
+            .map(
+              (t, i) =>
+                '<tr class="' + (t.enabled ? '' : 'rule-off') + '"><td style="font-size:20px">' + esc(t.icon || '📋') + '</td><td><strong>' + esc(t.name) + '</strong>' + (t.enabled ? '' : ' <span class="muted small">(off)</span>') +
+                '<div class="muted small">' + esc((t.audience || []).length ? 'Only: ' + t.audience.join(', ') : 'Everyone') + '</div></td><td>' + (t.fields || []).filter((f) => f.type !== 'heading').length + '</td><td>' + (t.rules || []).length + '</td><td>' + (t.tasks || []).length + '</td>' +
+                '<td><div class="row" style="justify-content:flex-end"><button class="btn sm" data-mv="' + esc(t.id) + '" data-dir="-1"' + (i === 0 ? ' disabled' : '') + '>↑</button><button class="btn sm" data-mv="' + esc(t.id) + '" data-dir="1"' + (i === list.length - 1 ? ' disabled' : '') + '>↓</button>' +
+                link('new', { type: t.id }, 'Try it', 'btn sm') + link('admin-request-type', { id: t.id }, 'Edit', 'btn sm') + '</div></td></tr>',
+            )
+            .join('') +
+          '</tbody></table></div>'
+        : '<div class="empty">No request types yet.</div>');
+    $('#add').onclick = () => go('admin-request-type', { id: 'new' });
+    $$('[data-mv]').forEach(
+      (b) =>
+        (b.onclick = async () => {
+          await call('moveRequestType', { id: b.dataset.mv, dir: Number(b.dataset.dir) }).catch(fail);
+          await refreshBoot();
+          render();
+        }),
+    );
+  };
+
+  function slugKey(label, taken) {
+    let base = String(label || 'field').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'field';
+    if (/^\d/.test(base)) base = 'f_' + base;
+    let key = base;
+    for (let i = 2; taken.indexOf(key) >= 0; i++) key = base + '_' + i;
+    return key;
+  }
+
+  PAGES['admin-request-type'] = async (main, r, current) => {
+    const B = S.boot;
+    const all = await call('adminRequestTypes');
+    if (!current()) return;
+    const found = all.find((t) => t.id === r.id);
+    const D = JSON.parse(
+      JSON.stringify(
+        found || {
+          name: '', icon: '📋', description: '', enabled: true, audience: [], watchers: [], subjectTemplate: '', priority: 'NORMAL', categoryId: '', teamId: '', assigneeEmail: '', tags: [], autoResolve: false,
+          fields: [{ key: 'details', label: 'Details', type: 'textarea', required: true, help: '', showIf: { match: 'all', when: [] } }], rules: [], tasks: [],
+        },
+      ),
+    );
+    for (const k of ['audience', 'watchers', 'tags']) D[k] = (D[k] || []).join(', ');
+    for (const f of D.fields) {
+      f.showIf = f.showIf || { match: 'all', when: [] };
+      if (Array.isArray(f.options)) f.options = f.options.join('\n');
+    }
+    for (const x of D.rules) {
+      x.condition = x.condition || { match: 'all', when: [] };
+      x.addTags = (x.addTags || []).join(', ');
+      x.addWatchers = (x.addWatchers || []).join(', ');
+    }
+    for (const x of D.tasks) x.condition = x.condition || { match: 'all', when: [] };
+
+    const inputFields = (upto) => D.fields.slice(0, upto == null ? D.fields.length : upto).filter((f) => f.type !== 'heading');
+    const optionsOf = (f) => String(f.options || '').split('\n').map((o) => o.trim()).filter(Boolean);
+    const get = (path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), D);
+    const set = (path, v) => {
+      const ks = path.split('.');
+      const last = ks.pop();
+      ks.reduce((o, k) => o[k], D)[last] = v;
+    };
+    const val = (path) => esc(get(path) == null ? '' : get(path));
+
+    function condHtml(path, fieldsAvail, emptyText) {
+      const g = get(path);
+      const rows = g.when
+        .map((c, i) => {
+          const f = fieldsAvail.find((x) => x.key === c.field) || fieldsAvail[0];
+          const ops = f && (f.type === 'multiselect' ? ['includes', 'notIncludes', 'isSet', 'isNotSet'] : f.type === 'checkbox' ? ['isSet', 'isNotSet'] : f.type === 'date' ? ['withinDays', 'isSet', 'isNotSet'] : f.type === 'number' ? ['equals', 'notEquals', 'greaterThan', 'lessThan', 'isSet', 'isNotSet'] : f.type === 'select' ? ['equals', 'notEquals', 'isSet', 'isNotSet'] : ['equals', 'notEquals', 'includes', 'notIncludes', 'isSet', 'isNotSet']);
+          const needsValue = c.op !== 'isSet' && c.op !== 'isNotSet';
+          const valueInput = !needsValue
+            ? ''
+            : f && (f.type === 'select' || f.type === 'multiselect')
+              ? '<select data-bind="' + path + '.when.' + i + '.value">' + opts(optionsOf(f).map((o) => ({ value: o, label: o })), c.value, '— choose —') + '</select>'
+              : '<input data-bind="' + path + '.when.' + i + '.value" value="' + esc(c.value || '') + '" placeholder="' + (c.op === 'withinDays' ? 'days, e.g. 3' : 'value') + '">';
+          return (
+            '<div class="cond-row">' + (i ? '<span class="muted small cond-join">' + (g.match === 'any' ? 'or' : 'and') + '</span>' : '<span class="muted small cond-join">if</span>') +
+            '<select data-bind="' + path + '.when.' + i + '.field" data-rerender>' + fieldsAvail.map((x) => '<option value="' + esc(x.key) + '"' + (x.key === c.field ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('') + '</select>' +
+            '<select data-bind="' + path + '.when.' + i + '.op" data-rerender>' + (ops || []).map((o) => '<option value="' + o + '"' + (o === c.op ? ' selected' : '') + '>' + esc(OP_LABELS[o]) + '</option>').join('') + '</select>' +
+            valueInput + '<button type="button" class="btn sm" data-act="cond-del" data-path="' + path + '" data-i="' + i + '" aria-label="Remove condition">✕</button></div>'
+          );
+        })
+        .join('');
+      return (
+        '<div class="conds">' + (g.when.length ? rows : '<div class="muted small">' + esc(emptyText) + '</div>') +
+        '<div class="row" style="margin-top:4px">' + (fieldsAvail.length ? '<button type="button" class="btn sm" data-act="cond-add" data-path="' + path + '">+ Condition</button>' : '<span class="muted small">Add questions above to use conditions.</span>') +
+        (g.when.length > 1 ? '<select data-bind="' + path + '.match" data-rerender style="width:auto"><option value="all"' + (g.match !== 'any' ? ' selected' : '') + '>all must match</option><option value="any"' + (g.match === 'any' ? ' selected' : '') + '>any can match</option></select>' : '') +
+        '</div></div>'
+      );
+    }
+
+    function fieldHtml(f, i) {
+      const p = 'fields.' + i;
+      const earlier = inputFields(i);
+      return (
+        '<div class="card builder-item"><div class="builder-head"><span class="muted small">' + (f.type === 'heading' ? 'Section' : 'Question ' + (inputFields(i).length + 1)) + (f.type !== 'heading' ? ' · <span class="kw">{' + esc(f.key) + '}</span>' : '') + '</span><div class="row">' +
+        '<button type="button" class="btn sm" data-act="up" data-list="fields" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-act="down" data-list="fields" data-i="' + i + '"' + (i === D.fields.length - 1 ? ' disabled' : '') + '>↓</button><button type="button" class="btn sm danger" data-act="del" data-list="fields" data-i="' + i + '">Delete</button></div></div>' +
+        '<div class="grid2"><label class="field">' + (f.type === 'heading' ? 'Heading' : 'Question') + '<input data-bind="' + p + '.label" value="' + val(p + '.label') + '"></label>' +
+        '<label class="field">Type<select data-bind="' + p + '.type" data-rerender>' + Object.keys(FIELD_TYPE_LABELS).map((k) => '<option value="' + k + '"' + (k === f.type ? ' selected' : '') + '>' + FIELD_TYPE_LABELS[k] + '</option>').join('') + '</select></label></div>' +
+        (f.type === 'select' || f.type === 'multiselect' ? '<label class="field">Options (one per line)<textarea rows="4" data-bind="' + p + '.options" data-rerender-on-blur>' + val(p + '.options') + '</textarea></label>' : '') +
+        '<div class="grid2"><label class="field">Help text (optional)<input data-bind="' + p + '.help" value="' + val(p + '.help') + '"></label>' +
+        (f.type !== 'heading' ? '<label class="check" style="align-self:end"><input type="checkbox" data-bind="' + p + '.required"' + (f.required ? ' checked' : '') + '> Required</label>' : '<span></span>') + '</div>' +
+        '<div class="small" style="margin-top:6px"><strong>Show this ' + (f.type === 'heading' ? 'section' : 'question') + '</strong></div>' + condHtml(p + '.showIf', earlier, 'Always shown.') +
+        '</div>'
+      );
+    }
+
+    function ruleHtml(x, i) {
+      const p = 'rules.' + i;
+      return (
+        '<div class="card builder-item"><div class="builder-head"><input data-bind="' + p + '.name" value="' + val(p + '.name') + '" placeholder="Rule name" style="max-width:320px"><div class="row">' +
+        '<button type="button" class="btn sm" data-act="up" data-list="rules" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-act="down" data-list="rules" data-i="' + i + '"' + (i === D.rules.length - 1 ? ' disabled' : '') + '>↓</button><button type="button" class="btn sm danger" data-act="del" data-list="rules" data-i="' + i + '">Delete</button></div></div>' +
+        condHtml(p + '.condition', inputFields(), 'Always applies.') +
+        '<div class="small" style="margin:8px 0 4px"><strong>Then</strong></div><div class="grid2">' +
+        '<label class="field">Set priority<select data-bind="' + p + '.setPriority">' + opts(B.priorities.map((v) => ({ value: v, label: label(v) })), x.setPriority, '— don’t change —') + '</select></label>' +
+        '<label class="field">Send to team<select data-bind="' + p + '.setTeamId">' + opts(B.teams.map((v) => ({ value: v.id, label: v.name })), x.setTeamId, '— don’t change —') + '</select></label>' +
+        '<label class="field">Assign to<select data-bind="' + p + '.setAssignee">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), x.setAssignee, '— don’t change —') + '</select></label>' +
+        '<label class="field">Add tags<input data-bind="' + p + '.addTags" value="' + val(p + '.addTags') + '" placeholder="comma separated"></label></div>' +
+        '<label class="field">Also CC<input data-bind="' + p + '.addWatchers" value="' + val(p + '.addWatchers') + '" placeholder="emails, comma separated (e.g. HR)"></label></div>'
+      );
+    }
+
+    function taskHtml(x, i) {
+      const p = 'tasks.' + i;
+      return (
+        '<div class="card builder-item"><div class="builder-head"><input data-bind="' + p + '.title" value="' + val(p + '.title') + '" placeholder="Task, e.g. Create Google account for {first_name}" style="flex:1"><div class="row">' +
+        '<button type="button" class="btn sm" data-act="up" data-list="tasks" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-act="down" data-list="tasks" data-i="' + i + '"' + (i === D.tasks.length - 1 ? ' disabled' : '') + '>↓</button><button type="button" class="btn sm danger" data-act="del" data-list="tasks" data-i="' + i + '">Delete</button></div></div>' +
+        '<div class="grid2"><label class="field">Assigned to<select data-bind="' + p + '.assigneeEmail">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), x.assigneeEmail, '— nobody —') + '</select></label><span></span></div>' +
+        condHtml(p + '.condition', inputFields(), 'Always added.') + '</div>'
+      );
+    }
+
+    function draw() {
+      const keys = inputFields().map((f) => '{' + f.key + '}').join(' ');
+      main.innerHTML =
+        '<div class="muted small">' + link('admin-request-types', {}, '← Request types') + '</div>' +
+        '<div class="topline"><h1>' + (found ? 'Edit request type' : 'New request type') + '</h1><div class="row">' + (found ? '<button class="btn danger" id="rt-del">Delete</button>' : '') + '<button class="btn primary" id="rt-save">Save</button></div></div>' +
+        '<div class="stack" id="rt" style="max-width:860px">' +
+        '<div class="card stack"><h2>Basics</h2><div class="grid2" style="grid-template-columns:90px 1fr"><label class="field">Icon<input data-bind="icon" value="' + val('icon') + '" maxlength="4" style="text-align:center;font-size:20px"></label><label class="field">Name<input data-bind="name" value="' + val('name') + '" placeholder="Access request"></label></div>' +
+        '<label class="field">Description (shown when choosing a request)<input data-bind="description" value="' + val('description') + '"></label>' +
+        '<label class="field">Who can use it<input data-bind="audience" value="' + val('audience') + '" placeholder="Everyone signed in — or list emails / @beth-tikvah.org, comma separated"></label><div class="hint">Agents and admins can always use every request type.</div>' +
+        '<label class="check"><input type="checkbox" data-bind="enabled"' + (D.enabled ? ' checked' : '') + '> Available in the portal</label></div>' +
+        '<div class="card stack"><h2>Questions</h2><div class="hint">Each question can be shown only when earlier answers match. Answers can be used in the subject and task names with the codes shown, e.g. <span class="kw">{first_name}</span>.</div></div>' +
+        D.fields.map(fieldHtml).join('') +
+        '<div class="row"><button type="button" class="btn" data-act="add-field">+ Add question</button><button type="button" class="btn" data-act="add-heading">+ Add section heading</button></div>' +
+        '<div class="card stack"><h2>The ticket</h2>' +
+        '<label class="field">Subject<input data-bind="subjectTemplate" value="' + val('subjectTemplate') + '" placeholder="e.g. Access request: {first_name} {last_name}"></label><div class="hint">Codes you can use: ' + (esc(keys) || '—') + '. Blank = the request type’s name and the first answer.</div>' +
+        '<div class="grid2"><label class="field">Priority<select data-bind="priority">' + opts(B.priorities.map((v) => ({ value: v, label: label(v) })), D.priority) + '</select></label>' +
+        '<label class="field">Category<select data-bind="categoryId">' + opts(B.categories.map((v) => ({ value: v.id, label: v.name })), D.categoryId, '— none —') + '</select></label>' +
+        '<label class="field">Team<select data-bind="teamId">' + opts(B.teams.map((v) => ({ value: v.id, label: v.name })), D.teamId, 'Use assignment rules') + '</select></label>' +
+        '<label class="field">Assignee<select data-bind="assigneeEmail">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), D.assigneeEmail, 'Use assignment rules') + '</select></label></div>' +
+        '<label class="field">Tags<input data-bind="tags" value="' + val('tags') + '" placeholder="comma separated"></label>' +
+        '<label class="field">Always CC<input data-bind="watchers" value="' + val('watchers') + '" placeholder="emails, comma separated"></label>' +
+        '<label class="check"><input type="checkbox" data-bind="autoResolve"' + (D.autoResolve ? ' checked' : '') + '> Resolve the ticket automatically when every task is done</label></div>' +
+        '<div class="card stack"><h2>Logic rules</h2><div class="hint">Checked in order after the form is sent; later rules win. Use them to raise priority, route to a team or person, tag, or CC someone based on the answers.</div></div>' +
+        D.rules.map(ruleHtml).join('') +
+        '<div><button type="button" class="btn" data-act="add-rule">+ Add rule</button></div>' +
+        '<div class="card stack"><h2>Tasks for agents</h2><div class="hint">Become a checklist on the ticket. Each can depend on the answers. Agents can also add their own.</div></div>' +
+        D.tasks.map(taskHtml).join('') +
+        '<div><button type="button" class="btn" data-act="add-task">+ Add task</button></div>' +
+        '<div class="row"><button class="btn primary" id="rt-save2">Save</button></div></div>';
+      wire();
+    }
+
+    // Keep keys of brand-new questions in step with their label, and update conditions that use them.
+    function rekey(f) {
+      if (!f._new || f.type === 'heading') return false;
+      const taken = D.fields.filter((x) => x !== f && x.type !== 'heading').map((x) => x.key);
+      const next = slugKey(f.label, taken);
+      if (next === f.key) return false;
+      const old = f.key;
+      f.key = next;
+      const fix = (g) => g && g.when.forEach((c) => c.field === old && (c.field = next));
+      D.fields.forEach((x) => fix(x.showIf));
+      D.rules.forEach((x) => fix(x.condition));
+      D.tasks.forEach((x) => fix(x.condition));
+      return true;
+    }
+
+    function wire() {
+      const root = $('#rt');
+      root.addEventListener('input', (e) => {
+        const el = e.target.closest('[data-bind]');
+        if (!el || el.type === 'checkbox' || el.tagName === 'SELECT') return;
+        set(el.dataset.bind, el.value);
+        const m = /^fields\.(\d+)\.label$/.exec(el.dataset.bind);
+        if (m && rekey(D.fields[Number(m[1])])) {
+          const tag = el.closest('.builder-item').querySelector('.kw');
+          if (tag) tag.textContent = '{' + D.fields[Number(m[1])].key + '}';
+        }
+      });
+      root.addEventListener('change', (e) => {
+        const el = e.target.closest('[data-bind]');
+        if (!el) return;
+        set(el.dataset.bind, el.type === 'checkbox' ? el.checked : el.value);
+        const m = /^(.*)\.when\.(\d+)\.(field|op)$/.exec(el.dataset.bind);
+        if (m) {
+          // a new field or operator may need a different value box
+          const c = get(m[1]).when[Number(m[2])];
+          if (m[3] === 'field') (c.op = defaultOp(c.field)), (c.value = '');
+        }
+        const tm = /^fields\.(\d+)\.type$/.exec(el.dataset.bind);
+        if (tm) {
+          const f = D.fields[Number(tm[1])];
+          if (f.type === 'heading') f.required = false;
+          if ((f.type === 'select' || f.type === 'multiselect') && !f.options) f.options = 'Option 1\nOption 2';
+        }
+        if (el.hasAttribute('data-rerender') || el.hasAttribute('data-rerender-on-blur') || /\.label$/.test(el.dataset.bind)) {
+          const y = window.scrollY;
+          draw();
+          window.scrollTo(0, y);
+        }
+      });
+      root.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-act]');
+        if (!b) return;
+        const act = b.dataset.act;
+        const i = Number(b.dataset.i);
+        const listName = b.dataset.list;
+        if (act === 'add-field') D.fields.push({ _new: true, key: slugKey('question', inputFields().map((f) => f.key)), label: '', type: 'text', required: false, help: '', showIf: { match: 'all', when: [] } });
+        if (act === 'add-heading') D.fields.push({ key: 'section_' + Date.now().toString(36), label: 'Section', type: 'heading', help: '', showIf: { match: 'all', when: [] } });
+        if (act === 'add-rule') D.rules.push({ name: 'Rule ' + (D.rules.length + 1), condition: { match: 'all', when: [] }, setPriority: '', setTeamId: '', setAssignee: '', addTags: '', addWatchers: '' });
+        if (act === 'add-task') D.tasks.push({ title: '', assigneeEmail: '', condition: { match: 'all', when: [] } });
+        if (act === 'del') {
+          if (listName === 'fields') {
+            const key = D.fields[i].key;
+            const used = [].concat(D.fields.map((x) => x.showIf), D.rules.map((x) => x.condition), D.tasks.map((x) => x.condition)).some((g) => g && g.when.some((c) => c.field === key));
+            if (used && !confirm('Other conditions use this question. Delete it and those conditions?')) return;
+            const drop = (g) => g && (g.when = g.when.filter((c) => c.field !== key));
+            D.fields.forEach((x) => drop(x.showIf));
+            D.rules.forEach((x) => drop(x.condition));
+            D.tasks.forEach((x) => drop(x.condition));
+          }
+          D[listName].splice(i, 1);
+        }
+        if (act === 'up' || act === 'down') {
+          const j = act === 'up' ? i - 1 : i + 1;
+          const L = D[listName];
+          [L[i], L[j]] = [L[j], L[i]];
+          if (listName === 'fields') {
+            // conditions may only look at earlier questions
+            D.fields.forEach((f, k) => {
+              const before = D.fields.slice(0, k).map((x) => x.key);
+              f.showIf.when = f.showIf.when.filter((c) => before.indexOf(c.field) >= 0);
+            });
+          }
+        }
+        if (act === 'cond-add') {
+          const g = get(b.dataset.path);
+          const m = /^fields\.(\d+)/.exec(b.dataset.path);
+          const avail = inputFields(m ? Number(m[1]) : undefined);
+          const f = avail[avail.length - 1];
+          g.when.push({ field: f.key, op: defaultOp(f.key), value: '' });
+        }
+        if (act === 'cond-del') get(b.dataset.path).when.splice(i, 1);
+        const y = window.scrollY;
+        draw();
+        window.scrollTo(0, y);
+      });
+      const save = async (btn) => {
+        const done = busy(btn, 'Saving…');
+        try {
+          const payload = JSON.parse(JSON.stringify(D));
+          payload.id = found ? found.id : undefined;
+          payload.fields.forEach((f) => delete f._new);
+          const out = await call('saveRequestType', payload);
+          await refreshBoot();
+          toast('Saved');
+          go('admin-request-type', { id: out.saved.id }, true);
+        } catch (err) {
+          fail(err);
+          done();
+        }
+      };
+      $('#rt-save').onclick = () => save($('#rt-save'));
+      $('#rt-save2').onclick = () => save($('#rt-save2'));
+      if ($('#rt-del'))
+        $('#rt-del').onclick = async () => {
+          if (!confirm('Delete “' + found.name + '”? Tickets already created from it keep their answers.')) return;
+          await call('deleteRequestType', { id: found.id }).catch(fail);
+          await refreshBoot();
+          go('admin-request-types');
+        };
+    }
+
+    function defaultOp(key) {
+      const f = D.fields.find((x) => x.key === key);
+      if (!f) return 'equals';
+      return f.type === 'multiselect' ? 'includes' : f.type === 'checkbox' ? 'isSet' : f.type === 'date' ? 'withinDays' : 'equals';
+    }
+
+    draw();
   };
 
   PAGES['admin-canned'] = async (main, r, current) => {

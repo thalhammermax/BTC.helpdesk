@@ -262,9 +262,10 @@ const Tickets = {
   create(input) {
     const settings = Settings.get();
     const requester = Users.findOrCreate(input.requester.email, input.requester.name);
-    const explicit = !!(input.assigneeEmail || input.teamId);
+    // Request forms decide routing themselves; keyword rules are for free-text problems.
+    const explicit = !!(input.assigneeEmail || input.teamId || input.noKeywordRules);
     const decision = explicit ? null : Assignment.decide(input.subject, input.description, requester.email);
-    const priority = (decision && decision.priority) || input.priority || 'NORMAL';
+    const priority = input.forcePriority || (decision && decision.priority) || input.priority || 'NORMAL';
     const now = Db.now();
     // Custom SLAs for defined requesters apply even when an agent assigns the ticket by hand.
     const slaOverride = decision ? decision.sla || null : Rules.run(Db.table('Rules').filter((r) => r.enabled), input.subject, input.description, requester.email).sla || null;
@@ -303,6 +304,8 @@ const Tickets = {
       refs: input.emailMessageId ? [input.emailMessageId] : [],
       lastReplyBy: 'REQUESTER',
       slaOverride,
+      typeId: input.typeId || '',
+      answers: input.answers || null,
     });
     Db.table('Messages').insert({
       id: Db.newId(),

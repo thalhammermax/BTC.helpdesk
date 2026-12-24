@@ -131,6 +131,38 @@ table.list tr.clickable { cursor: pointer; }
 .atts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .att { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; background: var(--surface-2); }
 .att img { max-height: 70px; max-width: 120px; border-radius: 4px; display: block; }
+.type-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; max-width: 900px; }
+.type-card { display: flex; gap: 12px; align-items: flex-start; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: inherit; text-decoration: none; }
+.type-card:hover { border-color: var(--accent); box-shadow: 0 1px 6px rgba(0, 0, 0, 0.06); }
+.type-icon { font-size: 26px; line-height: 1; }
+.q-heading h3 { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--border); }
+.q-heading:first-child h3 { border-top: none; padding-top: 0; margin-top: 0; }
+.checks { display: grid; gap: 6px; }
+.req { color: var(--danger); }
+.request-card .answers { display: grid; grid-template-columns: minmax(120px, 34%) 1fr; gap: 6px 14px; margin: 8px 0 0; }
+.request-card .answers dt { color: var(--text-3); }
+.request-card .answers dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bar { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.bar span { display: block; height: 100%; background: #2e9d5b; border-radius: 3px; }
+.progress-card { margin-bottom: 12px; }
+.progress-card .bar { margin-top: 8px; }
+.tasks-card { margin-bottom: 12px; }
+.tasks { list-style: none; margin: 6px 0 0; padding: 0; }
+.tasks li { position: relative; padding: 7px 26px 7px 0; border-bottom: 1px solid var(--border); }
+.tasks li:last-child { border-bottom: none; }
+.task-check { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.task-check input { margin-top: 3px; flex-shrink: 0; width: auto; }
+.tasks li.done .task-check span { text-decoration: line-through; color: var(--text-3); }
+.task-meta { margin-left: 24px; }
+.task-more { position: absolute; right: 0; top: 5px; border: none; background: none; color: var(--text-3); cursor: pointer; font-size: 16px; padding: 2px 4px; }
+.task-chip { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 9px; background: var(--surface-2); color: var(--text-3); white-space: nowrap; }
+.task-chip.all { background: #e3f4ea; color: #1f7a45; }
+.builder-item { padding: 14px; }
+.builder-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.conds { display: grid; gap: 6px; margin-top: 4px; }
+.cond-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.cond-row select, .cond-row input { width: auto; flex: 1 1 140px; min-width: 0; }
+.cond-join { width: 24px; flex: 0 0 24px; }
 .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .thumb { position: relative; width: 120px; height: 90px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); overflow: hidden; cursor: zoom-in; }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: none; }

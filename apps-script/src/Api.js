@@ -17,6 +17,15 @@ const Api = {
     categories: 'any',
     updateTicket: 'staff',
     pushPassword: 'staff',
+    requestTypes: 'any',
+    submitRequest: 'any',
+    adminRequestTypes: 'admin',
+    saveRequestType: 'admin',
+    deleteRequestType: 'admin',
+    moveRequestType: 'admin',
+    addTask: 'staff',
+    updateTask: 'staff',
+    deleteTask: 'staff',
     logSos: 'staff',
     bulkUpdate: 'staff',
     mergeTicket: 'staff',
@@ -51,7 +60,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'logSos', 'pushPassword'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -82,7 +91,13 @@ const Api = {
       for (const r of rows) m[r[key || 'id']] = r;
       return m;
     };
-    return { teams: map(Db.table('Teams').all()), categories: map(Db.table('Categories').all()), users: map(Db.table('Users').all(), 'email') };
+    const tasks = {};
+    for (const t of Db.table('Tasks').all()) {
+      const s = tasks[t.ticketId] || (tasks[t.ticketId] = { total: 0, done: 0 });
+      s.total++;
+      if (t.done) s.done++;
+    }
+    return { teams: map(Db.table('Teams').all()), categories: map(Db.table('Categories').all()), users: map(Db.table('Users').all(), 'email'), types: map(Db.table('RequestTypes').all()), tasks };
   },
 
   view(t, lk) {
@@ -114,6 +129,10 @@ const Api = {
       resolvedAt: t.resolvedAt,
       closedAt: t.closedAt,
       overdue: Tickets.overdue(t),
+      typeId: t.typeId || '',
+      typeName: t.typeId && lk.types && lk.types[t.typeId] ? lk.types[t.typeId].name : '',
+      tasksTotal: lk.tasks && lk.tasks[t.id] ? lk.tasks[t.id].total : 0,
+      tasksDone: lk.tasks && lk.tasks[t.id] ? lk.tasks[t.id].done : 0,
       slaOverride: t.slaOverride,
       mergedInto: t.mergedInto,
       lastReplyBy: t.lastReplyBy,
@@ -154,6 +173,7 @@ const Api = {
         priorities: HD.PRIORITIES,
         mailbox: Settings.mailbox(),
         defaultTeamId: staff ? Settings.get().defaultTeamId : '',
+        requestTypes: Forms.available(user).map((t) => ({ id: t.id, name: t.name, description: t.description, icon: t.icon })),
         sos: staff && Settings.get().sosEnabled ? { url: Settings.get().sosUrl, message: Settings.get().sosMessage || HD.SOS_MESSAGE } : null,
         pwpush: staff ? (({ enabled, url, days, views }) => ({ enabled, url, days, views }))(PwPush.config()) : null,
       };
@@ -255,7 +275,19 @@ const Api = {
               data: e.data && e.data.ticketId ? Object.assign({}, e.data, { ticketRef: Refs.of(e.data.ticketId) }) : e.data,
             }))
         : [];
-      return { ticket: Object.assign(Api.view(t, lk), { mergedIntoRef: t.mergedInto ? Refs.of(t.mergedInto) : '' }), description: t.description, messages, events };
+      // Request forms: the answers (labelled, in form order) and the task checklist.
+      let request = null;
+      if (t.typeId && t.answers) {
+        const type = lk.types[t.typeId];
+        const fields = type ? type.fields || [] : [];
+        const rows = [];
+        for (const f of fields) if (f.type !== 'heading' && f.key in t.answers && !Logic.isEmpty(t.answers[f.key])) rows.push({ label: f.label, value: Forms.format(f, t.answers[f.key]) });
+        for (const k of Object.keys(t.answers)) if (!fields.some((f) => f.key === k) && !Logic.isEmpty(t.answers[k])) rows.push({ label: k, value: Array.isArray(t.answers[k]) ? t.answers[k].join(', ') : String(t.answers[k]) });
+        request = { typeName: type ? type.name : 'Request', icon: type ? type.icon : '📋', rows };
+      }
+      const tasks = staff ? Tasks.of(t.id).map(Tasks.view) : [];
+      const taskSummary = Tasks.summary(t.id);
+      return { ticket: Object.assign(Api.view(t, lk), { mergedIntoRef: t.mergedInto ? Refs.of(t.mergedInto) : '' }), description: t.description, messages, events, request, tasks, taskSummary };
     },
 
     /** args: {subject, description, priority, categoryId, requesterEmail?, requesterName?, assigneeEmail?, teamId?, tags?, watchers?, sourceUrl?, screenshot?, files[], channel?} */
@@ -613,6 +645,50 @@ const Api = {
       const t = Tickets.get(a.ticketId);
       Tickets.logEvent(t.id, user.email, 'remote_sos', {});
       return { ok: true };
+    },
+
+    requestTypes(user) {
+      return Forms.available(user);
+    },
+    submitRequest(user, a) {
+      user = Api.persist(user);
+      return Api.view(Forms.submit(user, a));
+    },
+    adminRequestTypes() {
+      Forms.seed();
+      return Forms.all();
+    },
+    saveRequestType(user, a) {
+      const t = Forms.save(a);
+      return { saved: t, list: Forms.all() };
+    },
+    deleteRequestType(user, a) {
+      Db.table('RequestTypes').remove(a.id);
+      return Forms.all();
+    },
+    moveRequestType(user, a) {
+      const list = Forms.all();
+      const i = list.findIndex((t) => t.id === a.id);
+      const j = i + (a.dir < 0 ? -1 : 1);
+      if (i >= 0 && j >= 0 && j < list.length) {
+        [list[i], list[j]] = [list[j], list[i]];
+        list.forEach((t, k) => Db.table('RequestTypes').update(t.id, { position: k + 1 }));
+      }
+      return Forms.all();
+    },
+    addTask(user, a) {
+      Tasks.add(user, a);
+      return Api.methods.getTicket(user, { id: a.ticketId });
+    },
+    updateTask(user, a) {
+      const task = Db.table('Tasks').get(a.id);
+      Tasks.update(user, a);
+      return Api.methods.getTicket(user, { id: task.ticketId });
+    },
+    deleteTask(user, a) {
+      const task = Db.table('Tasks').get(a.id);
+      Tasks.remove(user, a);
+      return Api.methods.getTicket(user, { id: task ? task.ticketId : a.ticketId });
     },
 
     pushPassword(user, a) {

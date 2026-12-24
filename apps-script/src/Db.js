@@ -5,8 +5,8 @@
 const Db = {
   SCHEMA: {
     Tickets: {
-      cols: ['id', 'subject', 'status', 'priority', 'channel', 'requesterEmail', 'requesterName', 'assigneeEmail', 'teamId', 'categoryId', 'tags', 'watchers', 'createdAt', 'updatedAt', 'firstResponseAt', 'firstResponseDue', 'resolutionDue', 'resolvedAt', 'closedAt', 'description', 'sourceUrl', 'autoRules', 'gmailThreadId', 'refs', 'mergedInto', 'slaNotified', 'lastReplyBy', 'slaOverride', 'externalKey', 'ref'],
-      json: ['tags', 'watchers', 'refs', 'slaOverride'],
+      cols: ['id', 'subject', 'status', 'priority', 'channel', 'requesterEmail', 'requesterName', 'assigneeEmail', 'teamId', 'categoryId', 'tags', 'watchers', 'createdAt', 'updatedAt', 'firstResponseAt', 'firstResponseDue', 'resolutionDue', 'resolvedAt', 'closedAt', 'description', 'sourceUrl', 'autoRules', 'gmailThreadId', 'refs', 'mergedInto', 'slaNotified', 'lastReplyBy', 'slaOverride', 'externalKey', 'ref', 'typeId', 'answers'],
+      json: ['tags', 'watchers', 'refs', 'slaOverride', 'answers'],
       num: ['id', 'mergedInto'],
       bool: ['slaNotified'],
     },
@@ -27,6 +27,13 @@ const Db = {
       bool: ['enabled', 'wholeWord', 'stopProcessing'],
     },
     Canned: { cols: ['id', 'title', 'body', 'createdBy'], json: [], num: [], bool: [] },
+    RequestTypes: {
+      cols: ['id', 'name', 'description', 'icon', 'enabled', 'position', 'audience', 'watchers', 'subjectTemplate', 'priority', 'categoryId', 'teamId', 'assigneeEmail', 'tags', 'autoResolve', 'fields', 'rules', 'tasks', 'createdAt'],
+      json: ['audience', 'watchers', 'tags', 'fields', 'rules', 'tasks'],
+      num: ['position'],
+      bool: ['enabled', 'autoResolve'],
+    },
+    Tasks: { cols: ['id', 'ticketId', 'title', 'done', 'doneBy', 'doneAt', 'assigneeEmail', 'position', 'createdAt', 'createdBy'], json: [], num: ['ticketId', 'position'], bool: ['done'] },
     MailLog: { cols: ['id', 'at', 'gmailId', 'messageId', 'from', 'subject', 'status', 'ticketId', 'note'], json: [], num: [], bool: [] },
   },
 
@@ -109,6 +116,11 @@ class DbTable {
   sheet() {
     if (!this._sheet) {
       this._sheet = Db.ss().getSheetByName(this.name);
+      if (!this._sheet) {
+        // A table added in an update: create it on first use.
+        Db.ensureSchema(Db.ss());
+        this._sheet = Db.ss().getSheetByName(this.name);
+      }
       if (!this._sheet) throw new Error('Missing sheet ' + this.name + '. Run setup() again.');
     }
     return this._sheet;
