@@ -2761,7 +2761,7 @@
       const out = $('#ms-test-out');
       try {
         const r2 = await call('testEntra');
-        out.innerHTML = ['✓ ' + r2.signIn, r2.group, r2.google].map((x) => '<div>' + esc(x) + '</div>').join('');
+        out.innerHTML = ['✓ ' + r2.signIn].concat(r2.permissions || [], [r2.group, r2.google]).map((x) => '<div' + (/^✗/.test(x) ? ' class="overdue"' : '') + '>' + esc(x) + '</div>').join('');
       } catch (err) {
         out.innerHTML = '<span class="overdue">' + esc(err.message || err) + '</span>';
       }

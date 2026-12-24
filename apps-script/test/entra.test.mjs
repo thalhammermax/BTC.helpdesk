@@ -15,18 +15,27 @@ function setup({ configure = true } = {}) {
   const hd = loadHelpdesk({ mailbox: MAILBOX, user: MAILBOX });
   hd.ctx.setup();
   hd.ctx.Utilities.sleep = () => {};
-  const g = { users: [{ id: 'u0', userPrincipalName: 'noa.katz@beth-tikvah.org', mail: 'noa.katz@beth-tikvah.org' }], deleted: ['noa.katz2@beth-tikvah.org'], members: [], calls: [], onDemand: [], posted: [] };
+  const g = { users: [{ id: 'u0', userPrincipalName: 'noa.katz@beth-tikvah.org', mail: 'noa.katz@beth-tikvah.org' }], deleted: ['noa.katz2@beth-tikvah.org'], members: [], calls: [], onDemand: [], posted: [], roles: ['User.ReadWrite.All', 'GroupMember.ReadWrite.All', 'Synchronization.ReadWrite.All', 'User-PasswordProfile.ReadWrite.All', 'UserAuthenticationMethod.ReadWrite.All'] };
   const res = (code, body) => ({ getResponseCode: () => code, getHeaders: () => ({}), getContentText: () => (body == null ? '' : typeof body === 'string' ? body : JSON.stringify(body)) });
   hd.ctx.UrlFetchApp = {
     fetch(url, opts) {
       const method = String(opts.method || 'get').toLowerCase();
       g.calls.push(method + ' ' + url);
-      if (/login\.microsoftonline\.com/.test(url)) return opts.payload.client_secret === 's3cret' ? res(200, { access_token: 'tok', expires_in: 3600 }) : res(401, { error: 'invalid_client', error_description: 'AADSTS7000215: Invalid client secret provided.' });
+      if (/login\.microsoftonline\.com/.test(url)) {
+        if (opts.payload.client_secret !== 's3cret') return res(401, { error: 'invalid_client', error_description: 'AADSTS7000215: Invalid client secret provided.' });
+        g.tokens = (g.tokens || 0) + 1;
+        g.token = 'h.' + Buffer.from(JSON.stringify({ roles: g.roles })).toString('base64url') + '.sig';
+        return res(200, { access_token: g.token, expires_in: 3600 });
+      }
       if (/pwpush/.test(url)) {
         g.pushed = JSON.parse(opts.payload).push.payload;
         return res(201, { html_url: 'https://pwpush.com/p/xyz' });
       }
-      assert.equal(opts.headers.Authorization, 'Bearer tok');
+      const sent = opts.headers.Authorization.replace('Bearer ', '');
+      assert.ok(/^h\..+\.sig$/.test(sent));
+      const tokenRoles = JSON.parse(Buffer.from(sent.split('.')[1], 'base64url').toString()).roles;
+      const can = (p) => tokenRoles.indexOf(p) >= 0;
+      if (/\/authentication\//.test(url) && !can('UserAuthenticationMethod.ReadWrite.All')) return res(403, { error: { code: 'accessDenied', message: 'Request Authorization failed' } });
       const path = decodeURIComponent(url.replace('https://graph.microsoft.com/v1.0', ''));
       const body = opts.payload ? JSON.parse(opts.payload) : null;
       let m;
@@ -202,7 +211,7 @@ test('reset a Microsoft password: new temporary password in a link, optional sig
   assert.equal(g.patched.body.passwordProfile.forceChangePasswordNextSignIn, false);
   assert.equal(out2.password, g.patched.body.passwordProfile.password);
   // Microsoft protects admins; on-prem accounts are refused; unknown accounts too
-  assert.throws(() => hd.api('entraResetPassword', { email: 'it.admin@beth-tikvah.org' }), /Admin accounts can only be reset in Entra/);
+  assert.throws(() => hd.api('entraResetPassword', { email: 'it.admin@beth-tikvah.org' }), /almost certainly an admin account/);
   assert.throws(() => hd.api('entraResetPassword', { email: 'old.ad@beth-tikvah.org' }), /on-premises/);
   assert.throws(() => hd.api('entraResetPassword', { email: 'nobody@beth-tikvah.org' }), /No Microsoft account/);
   // requesters can't
@@ -253,7 +262,25 @@ test('reset MFA: lists methods, removes them (default last), signs out, optional
   assert.deepEqual(out2.removed, ['Email (for password reset) (s•••@gmail.com)']);
   assert.match(out2.tapError, /turned off for your organization/);
   assert.equal(out2.signedOut, false);
-  assert.throws(() => hd.api('entraResetMfa', { email: 'it.admin@beth-tikvah.org' }), /Admin accounts can only be reset in Entra/);
+  assert.throws(() => hd.api('entraResetMfa', { email: 'it.admin@beth-tikvah.org' }), /almost certainly an admin account/);
   hd.as(VP);
   assert.throws(() => hd.api('entraResetMfa', { email: 'sarah.gold@beth-tikvah.org' }), /agents/);
+});
+
+test('a permission missing from the token is named; a newly granted one is picked up without waiting', () => {
+  const { hd, g } = setup();
+  g.users.push({ id: 'u7', userPrincipalName: 'sarah.gold@beth-tikvah.org', displayName: 'Sarah Gold' });
+  g.methods = [{ '@odata.type': '#microsoft.graph.microsoftAuthenticatorAuthenticationMethod', id: 'ma1' }];
+  g.roles = g.roles.filter((r) => r !== 'UserAuthenticationMethod.ReadWrite.All');
+  hd.as(ADMIN);
+  const t1 = hd.api('testEntra');
+  assert.deepEqual(t1.permissions, ['✓ Create accounts', '✓ Password resets', '✗ MFA resets — missing UserAuthenticationMethod.ReadWrite.All']);
+  hd.as(AGENT);
+  assert.throws(() => hd.api('entraMethods', { email: 'sarah.gold@beth-tikvah.org' }), /doesn’t have the UserAuthenticationMethod\.ReadWrite\.All permission yet.*Application permission/);
+  // the admin grants it in Entra; the help desk still holds the old token → refused once, new token, works
+  g.roles.push('UserAuthenticationMethod.ReadWrite.All');
+  const before = g.tokens;
+  const r = hd.api('entraMethods', { email: 'sarah.gold@beth-tikvah.org' });
+  assert.equal(r.methods.length, 1);
+  assert.equal(g.tokens, before + 1, 'fetched a fresh token after the refusal');
 });

@@ -98,11 +98,43 @@ const Entra = {
     }
     if (code === 404 && opt.allow404) return null;
     if (code >= 200 && code < 300) return data;
+    // A permission added in Entra only shows up in a new token: get one and try once more.
+    if (code === 403 && !opt.retried && PropertiesService.getScriptProperties().getProperty(Entra.TOKEN_KEY)) {
+      PropertiesService.getScriptProperties().deleteProperty(Entra.TOKEN_KEY);
+      return Entra.graph(method, path, body, Object.assign({}, opt, { retried: true }));
+    }
     const msg = (data && data.error && (data.error.message || data.error.code)) || 'HTTP ' + code;
     const err = new Error(code === 403 || /Authorization_RequestDenied|insufficient privileges/i.test(msg) ? 'Microsoft says the help desk app is missing a permission (' + msg + '). Check the API permissions and admin consent on the app registration.' : 'Microsoft: ' + msg);
     err.code = code;
     err.graph = msg;
     throw err;
+  },
+
+  /** The application permissions in the help desk's current Microsoft token (its "roles" claim). */
+  grantedRoles() {
+    try {
+      let part = Entra.token().split('.')[1] || '';
+      part += '='.repeat((4 - (part.length % 4)) % 4);
+      const claims = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(part)).getDataAsString());
+      return claims.roles || [];
+    } catch (e) {
+      return null;
+    }
+  },
+
+  NEEDED: {
+    create: ['User.ReadWrite.All', 'GroupMember.ReadWrite.All', 'Synchronization.ReadWrite.All'],
+    password: ['User-PasswordProfile.ReadWrite.All'],
+    mfa: ['UserAuthenticationMethod.ReadWrite.All'],
+  },
+
+  /** A clear reason for a refusal: the permission isn't granted yet, or Microsoft is protecting the account. */
+  denied(action, perm, e, upn) {
+    const roles = Entra.grantedRoles();
+    const has = (p) => roles && roles.indexOf(p) >= 0;
+    if (roles && !has(perm))
+      return new Error('The help desk app doesn’t have the ' + perm + ' permission yet, so it can’t ' + action + '. In Entra → App registrations → BTC Help Desk → API permissions, add it as an Application permission (not Delegated) and click “Grant admin consent”. It has: ' + (roles.join(', ') || 'no permissions') + '.');
+    return new Error('Microsoft won’t let the help desk ' + action + ' for ' + (upn || 'this person') + ' (' + e.graph + '). The app has the permission, so this is almost certainly an admin account (e.g. Global Administrator) — Microsoft protects those. Do it in Entra, or try a regular staff account.');
   },
 
   /** "Mary Ann" → "maryann", "O'Brien" → "obrien", "José" → "jose". */
@@ -342,7 +374,7 @@ const Entra = {
     try {
       Entra.graph('patch', '/users/' + encodeURIComponent(u.id), { passwordProfile: { password, forceChangePasswordNextSignIn: forceChange } });
     } catch (e) {
-      if (e.code === 403) throw new Error('Microsoft won’t let the help desk reset this password (' + e.graph + '). Admin accounts can only be reset in Entra. For other accounts, check the app has User-PasswordProfile.ReadWrite.All with admin consent, or the Helpdesk Administrator role.');
+      if (e.code === 403) throw Entra.denied('reset the password', 'User-PasswordProfile.ReadWrite.All', e, u.userPrincipalName);
       throw e;
     }
     let signedOut = false;
@@ -402,7 +434,7 @@ const Entra = {
     try {
       methods = Entra.listMethods(u.id).map(({ id, label, detail, removable }) => ({ id, label, detail, removable }));
     } catch (e) {
-      if (e.code === 403) throw new Error('Microsoft won’t show this person’s sign-in methods (' + e.graph + '). Admin accounts can only be reset in Entra; otherwise check the app has UserAuthenticationMethod.ReadWrite.All with admin consent.');
+      if (e.code === 403) throw Entra.denied('see the sign-in methods', 'UserAuthenticationMethod.ReadWrite.All', e, u.userPrincipalName);
       throw e;
     }
     return { found: true, displayName: u.displayName, upn: u.userPrincipalName, enabled: u.accountEnabled !== false, methods };
@@ -422,7 +454,7 @@ const Entra = {
     try {
       list = Entra.listMethods(u.id).filter((m) => m.removable && (!pickIds || pickIds.indexOf(m.id) >= 0));
     } catch (e) {
-      if (e.code === 403) throw new Error('Microsoft won’t let the help desk change this person’s sign-in methods (' + e.graph + '). Admin accounts can only be reset in Entra.');
+      if (e.code === 403) throw Entra.denied('change the sign-in methods', 'UserAuthenticationMethod.ReadWrite.All', e, u.userPrincipalName);
       throw e;
     }
     const removed = [];
@@ -578,6 +610,12 @@ const Entra = {
     const out = { signIn: '', group: '', google: '' };
     Entra.token();
     out.signIn = 'Signed in to Microsoft';
+    const roles = Entra.grantedRoles() || [];
+    const line = (label, perms) => {
+      const missing = perms.filter((p) => roles.indexOf(p) < 0);
+      return (missing.length ? '✗ ' : '✓ ') + label + (missing.length ? ' — missing ' + missing.join(', ') : '');
+    };
+    out.permissions = [line('Create accounts', Entra.NEEDED.create), line('Password resets', Entra.NEEDED.password), line('MFA resets', Entra.NEEDED.mfa)];
     if (c.groupId) {
       const g = Entra.graph('get', '/groups/' + encodeURIComponent(c.groupId) + '?$select=displayName', null, { allow404: true });
       out.group = g ? 'New accounts go into “' + g.displayName + '”' : 'Group not found — check the group object ID';
