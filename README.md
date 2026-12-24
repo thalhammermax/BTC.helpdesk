@@ -1,5 +1,27 @@
 # BTC Help Desk
 
+The IT help desk for Beth Tikvah Congregation. It runs entirely on **Google Apps Script** inside our Google Workspace:
+
+- **Email is the primary channel.** Mail sent to helpdesk@beth-tikvah.org becomes a ticket, and replies thread back into it.
+- **Keyword auto-assignment.** Rules match words in the subject and/or description and route tickets to a team or agent.
+- **Google Workspace sign-in.** Only beth-tikvah.org accounts can open it.
+- **A Chrome extension** you force-install for the whole domain from Google Admin.
+
+**Setup and deployment: [`apps-script/README.md`](apps-script/README.md).**
+
+```
+apps-script/  The help desk: Apps Script server code, web UI (HtmlService), tests and local preview
+extension/    Chrome extension (Manifest V3, no build step), talks to the Apps Script web app
+```
+
+Run the tests with `cd apps-script && npm test`. Package the extension with `npm run package:extension`.
+
+---
+
+## Previous version: Node.js + Azure (not deployed)
+
+The first version used Node.js/PostgreSQL on Azure with Microsoft Entra sign-in. Its code is still in `server/`, `web/`, `infra/` and `docs/` for reference. It isn't deployed, and the Chrome extension no longer targets it (extension 2.0 talks to Apps Script). These folders can be deleted once the Apps Script version is in production.
+
 A self-hosted IT help desk with:
 
 - **Email as the primary channel.** Mail to your support mailbox becomes a ticket, and replies thread back into the same ticket.
@@ -7,7 +29,7 @@ A self-hosted IT help desk with:
 - **Microsoft Entra ID single sign-on** for everyone (requesters, agents, admins), with roles from Entra app roles.
 - **A Chrome extension** you can force-install for your whole Google Workspace domain.
 
-## Features
+### Features
 
 | Area | What you get |
 |---|---|
@@ -22,7 +44,7 @@ A self-hosted IT help desk with:
 | Automation | Acknowledgement email with ticket number · reopen on reply · auto-close resolved tickets after N days |
 | Chrome extension | Sign in with Microsoft · create a ticket from any page (page URL and an optional screenshot attached) · right-click a page or selected text to report it · "My tickets" list with unread badge · notifications when a ticket is resolved · agents also get "Assigned to me" · centrally configured by Google Admin policy |
 
-## Architecture
+### Architecture
 
 ```
 server/     Node.js + TypeScript API (Express, Prisma, PostgreSQL)
@@ -35,7 +57,7 @@ infra/      Azure infrastructure (Bicep) and deploy scripts
 docs/       Setup guides
 ```
 
-## Quick start (local development)
+### Quick start (local development)
 
 Requirements: Node 20+ and PostgreSQL 14+.
 
@@ -55,7 +77,7 @@ npm test                                                        # unit tests
 TEST_DATABASE_URL=postgresql://…/helpdesk_test npm test -w server  # plus end-to-end tests (wipes that DB)
 ```
 
-## Production
+### Production
 
 The recommended deployment is **Azure**: App Service, PostgreSQL Flexible Server, Blob Storage and Key Vault. It is defined in `infra/main.bicep`, deployed with `./infra/deploy.sh`, and updated automatically by GitHub Actions on every push to `main`.
 

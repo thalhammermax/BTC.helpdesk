@@ -1,0 +1,10 @@
+{
+  "name": "btc-helpdesk-apps-script",
+  "private": true,
+  "description": "Beth Tikvah help desk on Google Apps Script",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "push": "clasp push",
+    "deploy": "clasp push && clasp deploy --deploymentId \"$DEPLOYMENT_ID\" --description \"$(git rev-parse --short HEAD)\""
+  }
+}

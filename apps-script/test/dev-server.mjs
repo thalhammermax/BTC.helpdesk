@@ -1,0 +1,93 @@
+// Local preview: serves the HtmlService page with a google.script.run shim backed by the real
+// server code running on the in-memory fakes. Usage: node test/dev-server.mjs [port]
+// Open http://localhost:8787/?as=agent1@beth-tikvah.org (any email; the "as" param picks the user).
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadHelpdesk } from './fakes.mjs';
+
+const SRC = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'src');
+const port = Number(process.argv[2] || 8787);
+const MAILBOX = 'helpdesk@beth-tikvah.org';
+const hd = loadHelpdesk({ mailbox: MAILBOX, user: MAILBOX });
+hd.ctx.setup();
+
+// sample data
+hd.as('max.thalhammer@beth-tikvah.org');
+const team = hd.api('listTeams')[0];
+hd.api('saveUser', { email: 'rachel.cohen@beth-tikvah.org', name: 'Rachel Cohen', role: 'AGENT' });
+hd.api('saveUser', { email: 'david.levi@beth-tikvah.org', name: 'David Levi', role: 'AGENT' });
+hd.api('saveTeam', { id: team.id, name: 'IT Support', strategy: 'ROUND_ROBIN', members: ['rachel.cohen@beth-tikvah.org', 'david.levi@beth-tikvah.org'] });
+const mails = [
+  ['Sarah Gold <sarah.gold@beth-tikvah.org>', 'Front office printer keeps jamming', 'The Ricoh by the front desk jams on every second page. I tried reloading the paper.'],
+  ['Office <office@beth-tikvah.org>', 'Locked out of my email - URGENT', 'I typed my password wrong too many times and now Gmail says my account is locked. I need to send the bulletin today.'],
+  ['Josh Klein <josh.klein@beth-tikvah.org>', 'Wi-Fi in the social hall', 'Guests at the kiddush could not connect to the guest wifi on Saturday.'],
+  ['Rabbi Stern <rabbi@beth-tikvah.org>', 'New laptop for the education director', 'Our new education director starts January 4. Can we get a laptop set up?'],
+  ['Sarah Gold <sarah.gold@beth-tikvah.org>', 'Phone extension 204 has no dial tone', 'Since this morning the handset in room 204 is dead.'],
+];
+for (const [from, subject, text] of mails) hd.gmail.deliver({ from, subject, text, attachments: subject.includes('printer') ? [{ filename: 'jam-photo.jpg', mimeType: 'image/jpeg', content: 'JPEG' }] : [] });
+hd.ctx.processInbox();
+hd.as('rachel.cohen@beth-tikvah.org');
+hd.api('reply', { ticketId: 1, body: 'Thanks Sarah — can you check whether tray 2 has the right paper size (Letter)? I will stop by this afternoon otherwise.' });
+hd.api('reply', { ticketId: 1, body: 'Fuser looked worn last time too; may need a service call.', internal: true });
+hd.as('sarah.gold@beth-tikvah.org');
+hd.api('reply', { ticketId: 1, body: 'Tray 2 is Letter. Still jamming.' });
+hd.as('david.levi@beth-tikvah.org');
+hd.api('updateTicket', { id: 3, patch: { status: 'RESOLVED' } });
+
+const page = (params) => {
+  let html = fs.readFileSync(path.join(SRC, 'Index.html'), 'utf8');
+  const shim = `<script>
+  (function(){
+    const as = new URLSearchParams(location.search).get('as') || '';
+    function runner(ok, err) {
+      return new Proxy({}, { get(_, name) {
+        if (name === 'withSuccessHandler') return (f) => runner(f, err);
+        if (name === 'withFailureHandler') return (f) => runner(ok, f);
+        return (...args) => fetch('/api?as=' + encodeURIComponent(as), { method: 'POST', body: JSON.stringify({ fn: name, args }) })
+          .then(async (r) => { const b = await r.json(); if (r.ok) ok && ok(b); else err && err(new Error(b.message)); });
+      }});
+    }
+    let handler = null;
+    window.google = { script: {
+      run: runner(null, null),
+      history: {
+        push(state, params) { const q = new URLSearchParams(params); if (as) q.set('as', as); history.pushState(state, '', '?' + q); },
+        replace(state, params) { const q = new URLSearchParams(params); if (as) q.set('as', as); history.replaceState(state, '', '?' + q); },
+        setChangeHandler(f) { handler = f; },
+      },
+      url: { getLocation(cb) { cb({ parameter: Object.fromEntries(new URLSearchParams(location.search)) }); } },
+    }};
+    window.addEventListener('popstate', (e) => handler && handler({ state: e.state, location: { parameter: Object.fromEntries(new URLSearchParams(location.search)) } }));
+  })();
+  </script>`;
+  const initial = { ...params };
+  delete initial.as;
+  return html
+    .replace("<?!= include('Styles') ?>", () => fs.readFileSync(path.join(SRC, 'Styles.html'), 'utf8'))
+    .replace("<?!= include('App') ?>", () => shim + fs.readFileSync(path.join(SRC, 'App.html'), 'utf8'))
+    .replace('<?!= initial ?>', () => JSON.stringify(initial));
+};
+
+http
+  .createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (req.method === 'POST' && url.pathname === '/api') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const { fn, args } = JSON.parse(body);
+        try {
+          hd.as(url.searchParams.get('as') || '');
+          if (fn !== 'apiCall') throw new Error('Only apiCall is exposed');
+          const out = hd.api(args[0], args[1]);
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
+        } catch (e) {
+          res.writeHead(500, { 'content-type': 'application/json' }).end(JSON.stringify({ message: e.message }));
+        }
+      });
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(Object.fromEntries(url.searchParams)));
+  })
+  .listen(port, () => console.log('Help desk preview on http://localhost:' + port + '/?as=rachel.cohen@beth-tikvah.org'));

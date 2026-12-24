@@ -1,0 +1,548 @@
+/**
+ * Every call from the web page (google.script.run.api) and the Chrome extension (doPost) goes
+ * through Api.dispatch, which checks the caller's role. Only top-level functions in Code.js are
+ * reachable from the browser; everything here lives inside objects so it cannot be called directly.
+ */
+const Api = {
+  // method -> required role: 'any' signed-in user, 'staff' (agents + admins) or 'admin'
+  ACCESS: {
+    me: 'any',
+    bootstrap: 'any',
+    listTickets: 'any',
+    getTicket: 'any',
+    createTicket: 'any',
+    reply: 'any',
+    getAttachment: 'any',
+    categories: 'any',
+    updateTicket: 'staff',
+    bulkUpdate: 'staff',
+    mergeTicket: 'staff',
+    dashboard: 'staff',
+    canned: 'staff',
+    saveCanned: 'staff',
+    deleteCanned: 'staff',
+    listUsers: 'staff',
+    saveUser: 'admin',
+    listTeams: 'staff',
+    saveTeam: 'admin',
+    deleteTeam: 'admin',
+    saveCategory: 'admin',
+    deleteCategory: 'admin',
+    listRules: 'admin',
+    saveRule: 'admin',
+    deleteRule: 'admin',
+    reorderRules: 'admin',
+    testRules: 'admin',
+    getSettings: 'admin',
+    saveSettings: 'admin',
+    mailLog: 'admin',
+    checkMailNow: 'admin',
+  },
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings'],
+
+  dispatch(method, args) {
+    const need = Api.ACCESS[method];
+    if (!need || typeof Api.methods[method] !== 'function') throw new Error('Unknown method ' + method);
+    const run = () => {
+      const user = Users.current();
+      if (need === 'staff' && !Users.isStaff(user)) throw new Error('Only help desk agents can do that.');
+      if (need === 'admin' && !Users.isAdmin(user)) throw new Error('Only help desk administrators can do that.');
+      return Api.methods[method](user, args || {});
+    };
+    const result = Api.WRITES.indexOf(method) >= 0 ? Db.withLock(run) : run();
+    return JSON.parse(JSON.stringify(result == null ? null : result));
+  },
+
+  /** Make sure a signed-in user has a row (first write they do). */
+  persist(user) {
+    return Users.get(user.email) || Users.findOrCreate(user.email, user.name);
+  },
+
+  lookups() {
+    const map = (rows, key) => {
+      const m = {};
+      for (const r of rows) m[r[key || 'id']] = r;
+      return m;
+    };
+    return { teams: map(Db.table('Teams').all()), categories: map(Db.table('Categories').all()), users: map(Db.table('Users').all(), 'email') };
+  },
+
+  view(t, lk) {
+    lk = lk || Api.lookups();
+    const u = lk.users[t.assigneeEmail];
+    return {
+      id: t.id,
+      subject: t.subject,
+      status: t.status,
+      priority: t.priority,
+      channel: t.channel,
+      requesterEmail: t.requesterEmail,
+      requesterName: t.requesterName,
+      assigneeEmail: t.assigneeEmail,
+      assigneeName: t.assigneeEmail ? (u ? u.name : t.assigneeEmail) : '',
+      teamId: t.teamId,
+      teamName: lk.teams[t.teamId] ? lk.teams[t.teamId].name : '',
+      categoryId: t.categoryId,
+      categoryName: lk.categories[t.categoryId] ? lk.categories[t.categoryId].name : '',
+      tags: t.tags,
+      watchers: t.watchers,
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+      firstResponseAt: t.firstResponseAt,
+      firstResponseDue: t.firstResponseDue,
+      resolutionDue: t.resolutionDue,
+      resolvedAt: t.resolvedAt,
+      closedAt: t.closedAt,
+      overdue: Tickets.overdue(t),
+      mergedInto: t.mergedInto,
+      lastReplyBy: t.lastReplyBy,
+      autoRules: t.autoRules,
+      sourceUrl: t.sourceUrl,
+    };
+  },
+
+  me(user) {
+    const s = Settings.get();
+    return {
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      isAgent: Users.isStaff(user),
+      isAdmin: Users.isAdmin(user),
+      helpdeskName: s.helpdeskName,
+      appUrl: Settings.appUrl(),
+    };
+  },
+
+  methods: {
+    me(user) {
+      return Api.me(user);
+    },
+
+    bootstrap(user) {
+      const staff = Users.isStaff(user);
+      return {
+        me: Api.me(user),
+        categories: Api.methods.categories(user),
+        teams: staff ? Db.table('Teams').all().map((t) => ({ id: t.id, name: t.name })) : [],
+        agents: staff ? Users.agents().map((u) => ({ email: u.email, name: u.name, available: u.available })) : [],
+        canned: staff ? Api.methods.canned(user) : [],
+        statuses: HD.STATUSES,
+        priorities: HD.PRIORITIES,
+        mailbox: Settings.mailbox(),
+        defaultTeamId: staff ? Settings.get().defaultTeamId : '',
+      };
+    },
+
+    categories() {
+      return Db.table('Categories')
+        .all()
+        .slice()
+        .sort((a, b) => (a.position || 0) - (b.position || 0) || a.name.localeCompare(b.name))
+        .map((c) => ({ id: c.id, name: c.name, position: c.position }));
+    },
+
+    /** args: {view, status, priority, teamId, assignee, categoryId, q, sort, dir, page, pageSize} */
+    listTickets(user, a) {
+      const staff = Users.isStaff(user);
+      let view = a.view || (staff ? 'open' : 'requested');
+      if (!staff && view !== 'requested') view = 'requested';
+      const now = new Date().toISOString();
+      const isOpen = (t) => HD.OPEN_STATUSES.indexOf(t.status) >= 0;
+      const views = {
+        requested: (t) => t.requesterEmail === user.email || (t.watchers || []).indexOf(user.email) >= 0,
+        mine: (t) => t.assigneeEmail === user.email && isOpen(t),
+        unassigned: (t) => !t.assigneeEmail && isOpen(t),
+        open: isOpen,
+        overdue: (t) => Tickets.overdue(t, now),
+        awaiting: (t) => isOpen(t) && t.lastReplyBy === 'REQUESTER',
+        resolved: (t) => t.status === 'RESOLVED' || t.status === 'CLOSED',
+        all: () => true,
+      };
+      let rows = Db.table('Tickets').filter(views[view] || views.open);
+      if (!staff) rows = rows.filter((t) => !t.mergedInto);
+      if (a.status) rows = rows.filter((t) => t.status === a.status);
+      if (a.priority) rows = rows.filter((t) => t.priority === a.priority);
+      if (a.teamId) rows = rows.filter((t) => t.teamId === a.teamId);
+      if (a.categoryId) rows = rows.filter((t) => t.categoryId === a.categoryId);
+      if (a.assignee === 'none') rows = rows.filter((t) => !t.assigneeEmail);
+      else if (a.assignee) rows = rows.filter((t) => t.assigneeEmail === a.assignee);
+      if (a.tag) rows = rows.filter((t) => (t.tags || []).indexOf(a.tag) >= 0);
+      if (a.q) {
+        const q = String(a.q).trim().toLowerCase();
+        const idq = Number(q.replace(/^#/, ''));
+        const msgHits = {};
+        if (q.length >= 3) for (const m of Db.table('Messages').all()) if ((staff || !m.internal) && m.body.toLowerCase().indexOf(q) >= 0) msgHits[m.ticketId] = true;
+        rows = rows.filter(
+          (t) =>
+            t.id === idq ||
+            t.subject.toLowerCase().indexOf(q) >= 0 ||
+            t.requesterEmail.indexOf(q) >= 0 ||
+            t.requesterName.toLowerCase().indexOf(q) >= 0 ||
+            (t.tags || []).some((g) => g.toLowerCase() === q) ||
+            msgHits[t.id],
+        );
+      }
+      const prio = { URGENT: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
+      const sort = a.sort || 'updatedAt';
+      const dir = a.dir === 'asc' ? 1 : -1;
+      rows.sort((x, y) => {
+        let c;
+        if (sort === 'priority') c = prio[y.priority] - prio[x.priority];
+        else if (sort === 'id') c = x.id - y.id;
+        else if (sort === 'due') c = String(x.resolutionDue || '9').localeCompare(String(y.resolutionDue || '9')) * -1;
+        else c = String(x[sort] || '').localeCompare(String(y[sort] || ''));
+        return c * dir || y.id - x.id;
+      });
+      const pageSize = Math.min(Math.max(Number(a.pageSize) || 25, 1), 100);
+      const page = Math.max(Number(a.page) || 1, 1);
+      const lk = Api.lookups();
+      return { total: rows.length, page, pageSize, items: rows.slice((page - 1) * pageSize, page * pageSize).map((t) => Api.view(t, lk)) };
+    },
+
+    getTicket(user, a) {
+      const t = Tickets.get(a.id);
+      if (!Tickets.canView(user, t)) throw new Error('You do not have access to ticket #' + a.id + '.');
+      const staff = Users.isStaff(user);
+      const lk = Api.lookups();
+      const messages = Tickets.messages(t.id)
+        .filter((m) => staff || !m.internal)
+        .map((m) => ({
+          id: m.id,
+          createdAt: m.createdAt,
+          authorEmail: m.authorEmail,
+          authorName: m.authorName,
+          internal: m.internal,
+          channel: m.channel,
+          body: m.body,
+          fromStaff: Users.isStaff(lk.users[m.authorEmail]),
+          attachments: (m.attachments || []).map((x) => ({ fileId: x.fileId, name: x.name, mimeType: x.mimeType, size: x.size })),
+        }));
+      const events = staff
+        ? Db.table('Events')
+            .filter((e) => e.ticketId === t.id)
+            .sort((x, y) => (x.at < y.at ? -1 : 1))
+            .map((e) => ({ at: e.at, actor: e.actor ? (lk.users[e.actor] ? lk.users[e.actor].name : e.actor) : 'System', type: e.type, data: e.data }))
+        : [];
+      return { ticket: Api.view(t, lk), description: t.description, messages, events };
+    },
+
+    /** args: {subject, description, priority, categoryId, requesterEmail?, requesterName?, assigneeEmail?, teamId?, tags?, watchers?, sourceUrl?, screenshot?, files[], channel?} */
+    createTicket(user, a) {
+      user = Api.persist(user);
+      const staff = Users.isStaff(user);
+      const subject = String(a.subject || '').trim();
+      const description = String(a.description || '').trim();
+      if (!subject) throw new Error('Please enter a subject.');
+      if (!description) throw new Error('Please describe the problem.');
+      const files = (a.files || []).map(Files.fromUpload);
+      if (a.screenshot) files.push(Files.fromUpload({ name: 'screenshot.jpg', data: a.screenshot }));
+      let body = description;
+      if (a.sourceUrl) body += '\n\nPage: ' + a.sourceUrl;
+      const requester = staff && a.requesterEmail ? { email: a.requesterEmail, name: a.requesterName } : { email: user.email, name: user.name };
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requester.email)) throw new Error('Requester email is not valid.');
+      const t = Tickets.create({
+        subject,
+        description: body,
+        requester,
+        channel: a.channel === 'EXTENSION' ? 'EXTENSION' : 'WEB',
+        priority: HD.PRIORITIES.indexOf(a.priority) >= 0 ? a.priority : 'NORMAL',
+        categoryId: a.categoryId || '',
+        teamId: staff ? a.teamId || '' : '',
+        assigneeEmail: staff ? a.assigneeEmail || '' : '',
+        tags: staff ? Rules.parseList(a.tags) : [],
+        watchers: Rules.parseList(a.watchers),
+        sourceUrl: a.sourceUrl || '',
+        files,
+        actor: user.email,
+      });
+      return Api.view(t);
+    },
+
+    /** args: {ticketId, body, internal, status, files[]} */
+    reply(user, a) {
+      user = Api.persist(user);
+      const t = Tickets.get(a.ticketId);
+      if (!Tickets.canView(user, t)) throw new Error('You do not have access to this ticket.');
+      if (!String(a.body || '').trim()) throw new Error('Please write a message.');
+      const staff = Users.isStaff(user);
+      if (!staff && t.status === 'CLOSED') throw new Error('This ticket is closed. Please open a new ticket.');
+      Tickets.addMessage({
+        ticketId: t.id,
+        author: user,
+        body: String(a.body).trim(),
+        internal: staff && !!a.internal,
+        status: staff && HD.STATUSES.indexOf(a.status) >= 0 ? a.status : undefined,
+        channel: 'WEB',
+        files: (a.files || []).map(Files.fromUpload),
+      });
+      return Api.methods.getTicket(user, { id: t.id });
+    },
+
+    updateTicket(user, a) {
+      Tickets.update(Number(a.id), user, a.patch || {});
+      return Api.methods.getTicket(user, { id: a.id });
+    },
+
+    bulkUpdate(user, a) {
+      const ids = (a.ids || []).map(Number).slice(0, 200);
+      for (const id of ids) Tickets.update(id, user, a.patch || {});
+      return { updated: ids.length };
+    },
+
+    mergeTicket(user, a) {
+      const t = Tickets.merge(a.id, a.intoId, user);
+      return Api.methods.getTicket(user, { id: t.id });
+    },
+
+    getAttachment(user, a) {
+      const t = Tickets.get(a.ticketId);
+      if (!Tickets.canView(user, t)) throw new Error('You do not have access to this ticket.');
+      const staff = Users.isStaff(user);
+      const found = Tickets.messages(t.id).some((m) => (staff || !m.internal) && (m.attachments || []).some((x) => x.fileId === a.fileId));
+      if (!found) throw new Error('Attachment not found.');
+      const blob = Files.blob(a.fileId);
+      const meta = Tickets.messages(t.id)
+        .map((m) => (m.attachments || []).find((x) => x.fileId === a.fileId))
+        .filter(Boolean)[0];
+      return { name: meta.name, mimeType: meta.mimeType, data: Utilities.base64Encode(blob.getBytes()) };
+    },
+
+    dashboard(user) {
+      const all = Db.table('Tickets').all();
+      const now = new Date();
+      const iso = now.toISOString();
+      const open = all.filter((t) => HD.OPEN_STATUSES.indexOf(t.status) >= 0);
+      const byStatus = {};
+      for (const s of HD.STATUSES) byStatus[s] = 0;
+      for (const t of all) byStatus[t.status] = (byStatus[t.status] || 0) + 1;
+      const days = [];
+      const tz = Session.getScriptTimeZone();
+      const key = (d) => Utilities.formatDate(new Date(d), tz, 'yyyy-MM-dd');
+      for (let i = 13; i >= 0; i--) days.push({ day: key(now.getTime() - i * 86400000), created: 0, resolved: 0 });
+      const idx = {};
+      days.forEach((d, i) => (idx[d.day] = i));
+      for (const t of all) {
+        if (idx[key(t.createdAt)] != null) days[idx[key(t.createdAt)]].created++;
+        if (t.resolvedAt && idx[key(t.resolvedAt)] != null) days[idx[key(t.resolvedAt)]].resolved++;
+      }
+      const lk = Api.lookups();
+      const byTeam = {};
+      for (const t of open) {
+        const n = lk.teams[t.teamId] ? lk.teams[t.teamId].name : 'No team';
+        byTeam[n] = (byTeam[n] || 0) + 1;
+      }
+      const byAgent = {};
+      for (const t of open) if (t.assigneeEmail) byAgent[Users.displayName(t.assigneeEmail)] = (byAgent[Users.displayName(t.assigneeEmail)] || 0) + 1;
+      const responded = all.filter((t) => t.firstResponseAt && t.createdAt > new Date(now.getTime() - 30 * 86400000).toISOString());
+      const avgFirstResponseHours = responded.length
+        ? responded.reduce((s, t) => s + (new Date(t.firstResponseAt) - new Date(t.createdAt)), 0) / responded.length / 3600000
+        : null;
+      return {
+        open: open.length,
+        unassigned: open.filter((t) => !t.assigneeEmail).length,
+        mine: open.filter((t) => t.assigneeEmail === user.email).length,
+        overdue: open.filter((t) => Tickets.overdue(t, iso)).length,
+        awaiting: open.filter((t) => t.lastReplyBy === 'REQUESTER').length,
+        byStatus,
+        byTeam,
+        byAgent,
+        days,
+        avgFirstResponseHours,
+        recent: open
+          .slice()
+          .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+          .slice(0, 8)
+          .map((t) => Api.view(t, lk)),
+      };
+    },
+
+    canned() {
+      return Db.table('Canned')
+        .all()
+        .slice()
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .map((c) => ({ id: c.id, title: c.title, body: c.body, createdBy: c.createdBy }));
+    },
+
+    saveCanned(user, a) {
+      if (!String(a.title || '').trim() || !String(a.body || '').trim()) throw new Error('Title and text are required.');
+      const data = { title: String(a.title).trim(), body: String(a.body) };
+      if (a.id) {
+        const c = Db.table('Canned').get(a.id);
+        if (!c) throw new Error('Not found');
+        if (!Users.isAdmin(user) && c.createdBy && c.createdBy !== user.email) throw new Error('Only the author or an admin can edit this response.');
+        Db.table('Canned').update(a.id, data);
+      } else Db.table('Canned').insert(Object.assign({ id: Db.newId(), createdBy: user.email }, data));
+      return Api.methods.canned();
+    },
+
+    deleteCanned(user, a) {
+      const c = Db.table('Canned').get(a.id);
+      if (c && !Users.isAdmin(user) && c.createdBy !== user.email) throw new Error('Only the author or an admin can delete this response.');
+      Db.table('Canned').remove(a.id);
+      return Api.methods.canned();
+    },
+
+    listUsers() {
+      const counts = {};
+      for (const t of Db.table('Tickets').all()) if (t.assigneeEmail && HD.OPEN_STATUSES.indexOf(t.status) >= 0) counts[t.assigneeEmail] = (counts[t.assigneeEmail] || 0) + 1;
+      const admins = Settings.get().bootstrapAdmins;
+      return Db.table('Users')
+        .all()
+        .map((u) => ({
+          email: u.email,
+          name: u.name,
+          role: admins.indexOf(u.email) >= 0 ? 'ADMIN' : u.role,
+          bootstrap: admins.indexOf(u.email) >= 0,
+          available: u.available,
+          active: u.active,
+          createdAt: u.createdAt,
+          openTickets: counts[u.email] || 0,
+        }))
+        .sort((a, b) => HD.ROLES.indexOf(b.role) - HD.ROLES.indexOf(a.role) || a.name.localeCompare(b.name));
+    },
+
+    /** args: {email, name, role, available, active} — creates the user when new (e.g. adding an agent before first sign-in). */
+    saveUser(user, a) {
+      const email = Users.normalize(a.email);
+      if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
+      if (a.role && HD.ROLES.indexOf(a.role) < 0) throw new Error('Invalid role');
+      if (email === user.email && a.role && a.role !== 'ADMIN') throw new Error('You cannot remove your own admin role.');
+      const existing = Users.findOrCreate(email, a.name);
+      const patch = {};
+      for (const k of ['name', 'role', 'available', 'active']) if (k in a) patch[k] = a[k];
+      Db.table('Users').update(existing.email, patch);
+      return Api.methods.listUsers();
+    },
+
+    listTeams() {
+      return Db.table('Teams')
+        .all()
+        .map((t) => ({ id: t.id, name: t.name, strategy: t.strategy, members: t.members || [], notifyEmail: t.notifyEmail, lastAssigned: t.lastAssigned }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    },
+
+    saveTeam(user, a) {
+      const name = String(a.name || '').trim();
+      if (!name) throw new Error('Team name is required.');
+      const members = Rules.parseList(a.members).map(Users.normalize);
+      for (const m of members) {
+        const u = Users.findOrCreate(m);
+        if (!Users.isStaff(u)) Db.table('Users').update(m, { role: 'AGENT' });
+      }
+      const data = { name, strategy: HD.STRATEGIES.indexOf(a.strategy) >= 0 ? a.strategy : 'ROUND_ROBIN', members, notifyEmail: Users.normalize(a.notifyEmail) };
+      if (a.id) Db.table('Teams').update(a.id, data);
+      else Db.table('Teams').insert(Object.assign({ id: Db.newId(), lastAssigned: '' }, data));
+      return Api.methods.listTeams();
+    },
+
+    deleteTeam(user, a) {
+      Db.table('Teams').remove(a.id);
+      return Api.methods.listTeams();
+    },
+
+    saveCategory(user, a) {
+      const name = String(a.name || '').trim();
+      if (!name) throw new Error('Category name is required.');
+      if (a.id) Db.table('Categories').update(a.id, { name, position: Number(a.position) || 0 });
+      else Db.table('Categories').insert({ id: Db.newId(), name, position: Number(a.position) || Db.table('Categories').all().length + 1 });
+      return Api.methods.categories();
+    },
+
+    deleteCategory(user, a) {
+      Db.table('Categories').remove(a.id);
+      return Api.methods.categories();
+    },
+
+    listRules() {
+      return Db.table('Rules')
+        .all()
+        .slice()
+        .sort((a, b) => a.position - b.position)
+        .map((r) => Object.assign({}, r));
+    },
+
+    saveRule(user, a) {
+      const name = String(a.name || '').trim();
+      if (!name) throw new Error('Rule name is required.');
+      const keywords = Rules.parseList(a.keywords);
+      if (!keywords.length) throw new Error('Add at least one keyword.');
+      for (const k of keywords.concat(Rules.parseList(a.excludeKeywords))) {
+        if (/^\/.+\/$/.test(k) && !Rules.keywordToRegex(k, false)) throw new Error('Invalid regular expression: ' + k);
+      }
+      const data = {
+        name,
+        enabled: a.enabled !== false,
+        matchField: ['SUBJECT', 'DESCRIPTION', 'BOTH'].indexOf(a.matchField) >= 0 ? a.matchField : 'BOTH',
+        matchMode: a.matchMode === 'ALL' ? 'ALL' : 'ANY',
+        keywords,
+        excludeKeywords: Rules.parseList(a.excludeKeywords),
+        wholeWord: a.wholeWord !== false,
+        assignTeamId: a.assignTeamId || '',
+        assignAgentEmail: Users.normalize(a.assignAgentEmail),
+        setPriority: HD.PRIORITIES.indexOf(a.setPriority) >= 0 ? a.setPriority : '',
+        setCategoryId: a.setCategoryId || '',
+        addTags: Rules.parseList(a.addTags),
+        stopProcessing: !!a.stopProcessing,
+      };
+      if (a.id) Db.table('Rules').update(a.id, data);
+      else {
+        const max = Db.table('Rules').all().reduce((m, r) => Math.max(m, r.position || 0), 0);
+        Db.table('Rules').insert(Object.assign({ id: Db.newId(), position: max + 1, hitCount: 0 }, data));
+      }
+      return Api.methods.listRules();
+    },
+
+    deleteRule(user, a) {
+      Db.table('Rules').remove(a.id);
+      return Api.methods.listRules();
+    },
+
+    reorderRules(user, a) {
+      (a.ids || []).forEach((id, i) => {
+        if (Db.table('Rules').get(id)) Db.table('Rules').update(id, { position: i + 1 });
+      });
+      return Api.methods.listRules();
+    },
+
+    /** Dry run: which rules match this text, and who would get the ticket? Nothing is saved. */
+    testRules(user, a) {
+      const rules = Db.table('Rules').filter((r) => r.enabled);
+      const out = Rules.run(rules, a.subject || '', a.description || '');
+      const lk = Api.lookups();
+      const team = out.teamId || (!out.agentEmail ? Settings.get().defaultTeamId : '');
+      return {
+        matchedRules: out.matchedRules,
+        teamName: team && lk.teams[team] ? lk.teams[team].name + (out.teamId ? '' : ' (default team)') : '',
+        agent: out.agentEmail ? Users.displayName(out.agentEmail) : '',
+        priority: out.priority || '',
+        categoryName: out.categoryId && lk.categories[out.categoryId] ? lk.categories[out.categoryId].name : '',
+        tags: out.tags,
+      };
+    },
+
+    getSettings() {
+      const s = Settings.get();
+      return Object.assign({}, s, { mailbox: Settings.mailbox(), deploymentUrl: ScriptApp.getService().getUrl() || '' });
+    },
+
+    saveSettings(user, a) {
+      Settings.save(a);
+      return Api.methods.getSettings();
+    },
+
+    mailLog(user, a) {
+      const rows = Db.table('MailLog')
+        .all()
+        .slice()
+        .sort((x, y) => (x.at < y.at ? 1 : -1));
+      const filtered = a.status ? rows.filter((r) => r.status === a.status) : rows;
+      return filtered.slice(0, Math.min(Number(a.limit) || 100, 500));
+    },
+
+    checkMailNow() {
+      return Inbound.run();
+    },
+  },
+};

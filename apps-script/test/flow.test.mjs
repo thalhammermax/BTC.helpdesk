@@ -1,0 +1,285 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadHelpdesk } from './fakes.mjs';
+
+const MAILBOX = 'helpdesk@beth-tikvah.org';
+const ADMIN = 'max.thalhammer@beth-tikvah.org';
+const AGENT1 = 'agent1@beth-tikvah.org';
+const AGENT2 = 'agent2@beth-tikvah.org';
+const ANA = 'ana@beth-tikvah.org';
+const BOB = 'bob@beth-tikvah.org';
+
+function fresh() {
+  const hd = loadHelpdesk({ mailbox: MAILBOX, user: MAILBOX });
+  hd.ctx.setup();
+  hd.as(ADMIN);
+  const teams = hd.api('listTeams');
+  hd.api('saveTeam', { id: teams[0].id, name: 'IT Support', strategy: 'ROUND_ROBIN', members: [AGENT1, AGENT2] });
+  return hd;
+}
+
+const sentTo = (hd, email) => hd.gmail.sent.filter((s) => (s.parsed.headers.to || '').includes(email) || (s.parsed.headers.cc || '').includes(email));
+
+test('setup creates sheets, triggers, seed data and admin', () => {
+  const hd = loadHelpdesk({ mailbox: MAILBOX, user: MAILBOX });
+  hd.ctx.setup();
+  hd.ctx.setup(); // idempotent
+  const names = hd.spreadsheet().getSheets().map((s) => s.getName());
+  assert.deepEqual(names.sort(), ['Canned', 'Categories', 'Events', 'MailLog', 'Messages', 'Rules', 'Teams', 'Tickets', 'Users']);
+  assert.deepEqual(hd.triggers.map((t) => t.getHandlerFunction()).sort(), ['hourlyMaintenance', 'processInbox']);
+  hd.as(ADMIN);
+  assert.equal(hd.api('me').isAdmin, true);
+  assert.equal(hd.api('listRules').length, 6);
+  assert.equal(hd.api('categories').length, 8);
+  hd.as(ANA);
+  assert.throws(() => hd.ctx.setup(), /Only the help desk account/);
+});
+
+test('email → ticket with auto-assignment, acknowledgement and threading', () => {
+  const hd = fresh();
+  hd.gmail.deliver({
+    from: 'Ana Lopez <ana@beth-tikvah.org>',
+    cc: 'Bob <bob@beth-tikvah.org>, helpdesk@beth-tikvah.org',
+    subject: 'The office printer is jammed',
+    text: 'It shows error 52.\n\n--\nAna',
+    messageId: '<orig-1@mail.gmail.com>',
+    attachments: [{ filename: 'photo.jpg', mimeType: 'image/jpeg', content: 'JPEGDATA' }],
+  });
+  const res = hd.ctx.processInbox();
+  assert.equal(res.created, 1);
+
+  hd.as(AGENT1);
+  const list = hd.api('listTickets', { view: 'open' });
+  assert.equal(list.total, 1);
+  const t = list.items[0];
+  assert.equal(t.id, 1);
+  assert.equal(t.categoryName, 'Printing');
+  assert.equal(t.teamName, 'IT Support');
+  assert.equal(t.assigneeEmail, AGENT1, 'round robin starts with the first member');
+  assert.equal(t.status, 'OPEN');
+  assert.deepEqual([...t.watchers], [BOB]);
+  assert.match(t.autoRules, /Printers/);
+
+  // processed mail is labelled and archived, and not processed twice
+  const m = [...hd.gmail.messages.values()].find((x) => x.labelIds.includes('Label_1'));
+  assert.ok(m && !m.labelIds.includes('INBOX') && !m.labelIds.includes('UNREAD'));
+  assert.equal(hd.ctx.processInbox().processed, 0);
+
+  // acknowledgement to requester (cc watcher), tagged and threaded on the original
+  const ack = sentTo(hd, ANA)[0];
+  assert.equal(ack.parsed.subject, '[#1] The office printer is jammed');
+  assert.equal(ack.parsed.headers['in-reply-to'], '<orig-1@mail.gmail.com>');
+  assert.equal(ack.parsed.headers['auto-submitted'], 'auto-generated');
+  assert.match(ack.parsed.headers.cc, /bob@/);
+  assert.equal(ack.threadId, 't1', 'reply goes in the same Gmail thread');
+  // agent notification
+  assert.ok(sentTo(hd, AGENT1).some((s) => /assigned to you/.test(s.parsed.subject)));
+
+  // the attachment made it to Drive and can be downloaded by the requester
+  const detail = hd.api('getTicket', { id: 1 });
+  const att = detail.messages[0].attachments[0];
+  assert.equal(att.name, 'photo.jpg');
+  hd.as(ANA);
+  const dl = hd.api('getAttachment', { ticketId: 1, fileId: att.fileId });
+  assert.equal(Buffer.from(dl.data, 'base64').toString(), 'JPEGDATA');
+
+  // agent replies from the web → requester gets it with threading headers
+  hd.as(AGENT1);
+  const before = hd.gmail.sent.length;
+  hd.api('reply', { ticketId: 1, body: 'Please open tray 2 and remove the paper.' });
+  const reply = hd.gmail.sent[before];
+  assert.equal(reply.parsed.subject, 'Re: [#1] The office printer is jammed');
+  assert.match(reply.parsed.text, /open tray 2/);
+  assert.match(reply.parsed.headers.references, /orig-1/);
+  let d = hd.api('getTicket', { id: 1 });
+  assert.equal(d.ticket.status, 'PENDING');
+  assert.ok(d.ticket.firstResponseAt);
+
+  // internal note is not emailed to the requester and hidden from them
+  const n = hd.gmail.sent.length;
+  hd.api('reply', { ticketId: 1, body: 'Tray 2 roller is worn, order a new one', internal: true });
+  assert.ok(hd.gmail.sent.slice(n).every((s) => !(s.parsed.headers.to || '').includes(ANA)));
+
+  // requester replies by email (In-Reply-To our reply) → appended, quoted text stripped, reopened
+  hd.gmail.deliver({
+    from: 'Ana Lopez <ana@beth-tikvah.org>',
+    subject: 'Re: [#1] The office printer is jammed',
+    text: 'Done, it works now!\n\nOn Mon, Dec 21 Help Desk wrote:\n> Please open tray 2',
+    inReplyTo: reply.messageId,
+    threadId: 't1',
+  });
+  assert.equal(hd.ctx.processInbox().appended, 1);
+  d = hd.api('getTicket', { id: 1 });
+  assert.equal(d.messages.at(-1).body, 'Done, it works now!');
+  assert.equal(d.ticket.status, 'OPEN');
+  assert.ok(sentTo(hd, AGENT1).some((s) => /Ana Lopez replied/.test(s.parsed.subject)));
+
+  hd.as(ANA);
+  const mine = hd.api('getTicket', { id: 1 });
+  assert.equal(mine.messages.length, 3, 'internal note hidden');
+  assert.equal(mine.events.length, 0);
+});
+
+test('reply matched by subject tag only, and closed tickets get a follow-up', () => {
+  const hd = fresh();
+  hd.gmail.deliver({ from: ANA, subject: 'Need a new mouse', text: 'mine is broken' });
+  hd.ctx.processInbox();
+  hd.gmail.deliver({ from: ANA, subject: 'RE: [#1] Need a new mouse', text: 'any update?' });
+  assert.equal(hd.ctx.processInbox().appended, 1);
+  hd.as(AGENT1);
+  hd.api('updateTicket', { id: 1, patch: { status: 'CLOSED' } });
+  hd.gmail.deliver({ from: ANA, subject: 'RE: [#1] Need a new mouse', text: 'it broke again' });
+  assert.equal(hd.ctx.processInbox().created, 1);
+  const t2 = hd.api('getTicket', { id: 2 });
+  assert.deepEqual([...t2.ticket.tags], ['follow-up']);
+  assert.equal(t2.ticket.subject, 'Need a new mouse');
+});
+
+test('loops, auto-replies and disallowed domains are skipped', () => {
+  const hd = fresh();
+  hd.as(ADMIN);
+  hd.api('saveSettings', { allowedDomains: 'beth-tikvah.org' });
+  hd.gmail.deliver({ from: 'Ana <ana@beth-tikvah.org>', subject: 'Automatic reply: away', text: 'I am out' });
+  hd.gmail.deliver({ from: ANA, subject: 'x', text: 'y', headers: { 'Auto-Submitted': 'auto-replied' } });
+  hd.gmail.deliver({ from: MAILBOX, subject: 'loop', text: 'loop' });
+  hd.gmail.deliver({ from: 'spam@elsewhere.com', subject: 'Buy now', text: 'cheap' });
+  const r = hd.ctx.processInbox();
+  assert.equal(r.skipped, 4);
+  assert.equal(r.created, 0);
+  const log = hd.api('mailLog', {});
+  assert.equal(log.length, 4);
+  assert.ok(log.some((l) => /not allowed/.test(l.note)));
+});
+
+test('formula-looking text is stored as text', () => {
+  const hd = fresh();
+  hd.gmail.deliver({ from: ANA, subject: '=HYPERLINK("http://evil","x")', text: '=1+1' });
+  hd.ctx.processInbox();
+  hd.as(AGENT1);
+  const t = hd.api('getTicket', { id: 1 });
+  assert.equal(t.ticket.subject, '=HYPERLINK("http://evil","x")');
+  assert.equal(t.messages[0].body, '=1+1');
+});
+
+test('role checks: requesters only see their own tickets and cannot use staff tools', () => {
+  const hd = fresh();
+  hd.as(ANA);
+  const t = hd.api('createTicket', { subject: 'Laptop slow', description: 'very slow', priority: 'LOW' });
+  assert.equal(t.channel, 'WEB');
+  hd.as(BOB);
+  assert.equal(hd.api('listTickets', { view: 'all' }).total, 0, 'requester view is forced');
+  assert.throws(() => hd.api('getTicket', { id: t.id }), /do not have access/);
+  assert.throws(() => hd.api('updateTicket', { id: t.id, patch: { status: 'CLOSED' } }), /Only help desk agents/);
+  assert.throws(() => hd.api('listRules'), /administrators/);
+  assert.throws(() => hd.api('nope'), /Unknown method/);
+  hd.as(AGENT1);
+  assert.throws(() => hd.api('saveSettings', {}), /administrators/);
+  assert.throws(() => hd.api('updateTicket', { id: t.id, patch: { assigneeEmail: BOB } }), /only be assigned to agents/);
+  hd.as('');
+  assert.throws(() => hd.api('me'), /sign in/);
+});
+
+test('agents create on behalf, bulk update, merge and SLA / auto-close maintenance', () => {
+  const hd = fresh();
+  hd.as(AGENT2);
+  const a = hd.api('createTicket', { subject: 'Projector', description: 'no signal', requesterEmail: BOB, assigneeEmail: AGENT2, priority: 'URGENT' });
+  const b = hd.api('createTicket', { subject: 'Projector again', description: 'still no signal', requesterEmail: ANA });
+  assert.equal(a.requesterEmail, BOB);
+  assert.equal(a.assigneeEmail, AGENT2);
+  hd.api('bulkUpdate', { ids: [a.id, b.id], patch: { priority: 'HIGH' } });
+  const merged = hd.api('mergeTicket', { id: b.id, intoId: a.id });
+  assert.equal(merged.messages.length, 2);
+  assert.ok(merged.ticket.watchers.includes(ANA));
+  assert.equal(hd.api('getTicket', { id: b.id }).ticket.status, 'CLOSED');
+
+  // SLA: make ticket a overdue, maintenance notifies once
+  hd.g(`Db.table('Tickets').update(${a.id}, { firstResponseDue: '2000-01-01T00:00:00.000Z' })`);
+  const n = hd.gmail.sent.length;
+  assert.equal(hd.ctx.hourlyMaintenance().reminded, 1);
+  assert.ok(hd.gmail.sent.slice(n).some((s) => /SLA overdue/.test(s.parsed.subject)));
+  assert.equal(hd.ctx.hourlyMaintenance().reminded, 0);
+  hd.as(AGENT2);
+  assert.equal(hd.api('dashboard').overdue, 1);
+
+  // resolve → requester notified; old resolution gets auto-closed
+  hd.api('updateTicket', { id: a.id, patch: { status: 'RESOLVED' } });
+  assert.ok(sentTo(hd, BOB).some((s) => /resolved/.test(s.parsed.text)));
+  hd.g(`Db.table('Tickets').update(${a.id}, { resolvedAt: '2000-01-01T00:00:00.000Z' })`);
+  assert.equal(hd.ctx.hourlyMaintenance().closed, 1);
+  hd.as(AGENT2);
+  assert.equal(hd.api('getTicket', { id: a.id }).ticket.status, 'CLOSED');
+});
+
+test('rules admin: save, reorder, test and unavailable agents', () => {
+  const hd = fresh();
+  hd.as(ADMIN);
+  const rules = hd.api('saveRule', { name: 'Zoom', keywords: 'zoom, webcam', assignAgentEmail: AGENT2, setPriority: 'HIGH', addTags: 'av' });
+  const zoom = rules.find((r) => r.name === 'Zoom');
+  hd.api('reorderRules', { ids: [zoom.id, ...rules.filter((r) => r.id !== zoom.id).map((r) => r.id)] });
+  const dry = hd.api('testRules', { subject: 'Zoom webcam not working', description: '' });
+  assert.equal(dry.matchedRules[0].name, 'Zoom');
+  assert.equal(dry.priority, 'HIGH');
+  assert.throws(() => hd.api('saveRule', { name: 'bad', keywords: '/(oops/' }), /Invalid regular expression/);
+
+  hd.api('saveUser', { email: AGENT2, available: false });
+  hd.as(ANA);
+  const t = hd.api('createTicket', { subject: 'Zoom camera', description: 'black screen' });
+  assert.equal(t.assigneeEmail, AGENT1, 'unavailable agent is skipped; falls back to their team');
+  assert.equal(t.priority, 'HIGH');
+  assert.deepEqual([...t.tags], ['av']);
+});
+
+test('Chrome extension API: session token required for doPost', () => {
+  const hd = fresh();
+  hd.as(ANA);
+  const session = JSON.parse(hd.ctx.doGet({ parameter: { api: 'session' } }).content);
+  assert.equal(session.ok, true);
+  assert.equal(session.data.email, ANA);
+  const post = (body) => JSON.parse(hd.ctx.doPost({ postData: { contents: JSON.stringify(body) } }).content);
+  assert.equal(post({ method: 'me' }).code, 401);
+  assert.equal(post({ method: 'me', token: 'forged' }).code, 401);
+  const created = post({
+    method: 'createTicket',
+    token: session.data.token,
+    args: { subject: 'Site broken', description: 'blank page', channel: 'EXTENSION', sourceUrl: 'https://example.org/x', screenshot: 'data:image/jpeg;base64,' + Buffer.from('IMG').toString('base64') },
+  });
+  assert.equal(created.ok, true, created.error);
+  assert.equal(created.data.channel, 'EXTENSION');
+  const d = post({ method: 'getTicket', token: session.data.token, args: { id: created.data.id } });
+  assert.equal(d.data.messages[0].attachments[0].name, 'screenshot.jpg');
+  assert.match(d.data.messages[0].body, /Page: https:\/\/example.org\/x/);
+  hd.as(BOB);
+  assert.equal(post({ method: 'me', token: session.data.token }).code, 401, "Ana's token does not work for Bob");
+});
+
+test('no notification or mail errors were swallowed', () => {
+  const hd = fresh();
+  hd.gmail.deliver({ from: ANA, subject: 'Wifi down', text: 'no internet' });
+  hd.ctx.processInbox();
+  hd.as(AGENT1);
+  hd.api('reply', { ticketId: 1, body: 'Rebooted the router', status: 'RESOLVED' });
+  hd.ctx.hourlyMaintenance();
+  assert.deepEqual(hd.state.errors, []);
+});
+
+test('a failing message is labelled Failed, logged, and does not block the rest', () => {
+  const hd = fresh();
+  hd.gmail.deliver({ from: ANA, subject: 'first', text: 'one' });
+  hd.gmail.deliver({ from: BOB, subject: 'second', text: 'two' });
+  const realGet = hd.gmail.service().Users.Messages.get;
+  hd.ctx.Gmail.Users.Messages.get = (u, id, o) => {
+    if (id === 'm1') throw new Error('Gmail hiccup');
+    return realGet(u, id, o);
+  };
+  const r = hd.ctx.processInbox();
+  assert.equal(r.errors, 1);
+  assert.equal(r.created, 1);
+  const failedLabel = hd.gmail.labels.find((l) => l.name === 'Helpdesk/Failed');
+  assert.ok(hd.gmail.messages.get('m1').labelIds.includes(failedLabel.id));
+  assert.ok(hd.gmail.messages.get('m1').labelIds.includes('INBOX'), 'failed mail stays in the inbox');
+  assert.equal(hd.ctx.processInbox().processed, 0, 'not retried every minute');
+  hd.state.errors.length = 0;
+  // overlapping runs are skipped
+  hd.props.set('inboxRunUntil', String(Date.now() + 60000));
+  assert.match(hd.ctx.processInbox().skipped, /in progress/);
+});

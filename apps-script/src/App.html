@@ -1,0 +1,969 @@
+<script>
+(function () {
+  'use strict';
+
+  // ---------- helpers ----------
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const label = (s) => String(s || '').replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+  const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+  const ago = (iso) => {
+    if (!iso) return '—';
+    const s = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (s < 0) {
+      const f = -s;
+      return f < 3600 ? 'in ' + Math.ceil(f / 60) + 'm' : f < 86400 ? 'in ' + Math.round(f / 3600) + 'h' : 'in ' + Math.round(f / 86400) + 'd';
+    }
+    return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + 'm ago' : s < 86400 ? Math.floor(s / 3600) + 'h ago' : Math.floor(s / 86400) + 'd ago';
+  };
+  const badge = (s) => '<span class="badge s-' + esc(s) + '">' + esc(label(s)) + '</span>';
+  const prio = (p) => '<span class="prio p-' + esc(p) + '">' + esc(label(p)) + '</span>';
+  const tags = (list) => (list || []).map((t) => '<span class="tag">' + esc(t) + '</span>').join('');
+  const opts = (items, selected, blank) =>
+    (blank != null ? '<option value="">' + esc(blank) + '</option>' : '') +
+    items.map((i) => '<option value="' + esc(i.value) + '"' + (String(i.value) === String(selected == null ? '' : selected) ? ' selected' : '') + '>' + esc(i.label) + '</option>').join('');
+  const size = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+
+  function call(method, args) {
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler((e) => reject(e instanceof Error ? e : new Error(e && e.message ? e.message : String(e))))
+        .apiCall(method, args || {});
+    });
+  }
+
+  let toastTimer;
+  function toast(msg, isErr) {
+    let el = $('#toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'toast';
+      document.body.appendChild(el);
+    }
+    el.className = 'toast' + (isErr ? ' err' : '');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (el.hidden = true), isErr ? 6000 : 2500);
+  }
+  const fail = (e) => toast(e.message || String(e), true);
+
+  function readFiles(input) {
+    const files = Array.from((input && input.files) || []);
+    return Promise.all(
+      files.map(
+        (f) =>
+          new Promise((resolve, reject) => {
+            if (f.size > 20 * 1024 * 1024) return reject(new Error(f.name + ' is larger than 20 MB.'));
+            const r = new FileReader();
+            r.onload = () => resolve({ name: f.name, mimeType: f.type || 'application/octet-stream', data: r.result });
+            r.onerror = () => reject(r.error);
+            r.readAsDataURL(f);
+          }),
+      ),
+    );
+  }
+
+  function busy(btn, text) {
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = text || 'Saving…';
+    return () => {
+      btn.disabled = false;
+      btn.textContent = old;
+    };
+  }
+
+  // ---------- modal ----------
+  function modal(title, bodyHtml, onSubmit, submitLabel) {
+    const root = $('#modal-root');
+    root.innerHTML =
+      '<div class="modal-back"><form class="modal" novalidate><h2>' + esc(title) + '</h2><div class="stack">' + bodyHtml +
+      '</div><div class="error" hidden></div><div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button>' +
+      (onSubmit ? '<button class="btn primary" type="submit">' + esc(submitLabel || 'Save') + '</button>' : '') + '</div></form></div>';
+    const form = $('form', root);
+    const close = () => (root.innerHTML = '');
+    $('[data-close]', root).onclick = close;
+    $('.modal-back', root).onclick = (e) => e.target.classList.contains('modal-back') && close();
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      if (!onSubmit) return close();
+      const btn = $('button[type=submit]', form);
+      const done = busy(btn);
+      try {
+        await onSubmit(form);
+        close();
+      } catch (err) {
+        const box = $('.error', form);
+        box.textContent = err.message;
+        box.hidden = false;
+      } finally {
+        done();
+      }
+    };
+    const first = $('input, textarea, select', form);
+    if (first) first.focus();
+    return form;
+  }
+
+  // ---------- state & routing ----------
+  const S = { boot: null, route: { page: 'home' } };
+  const isAgent = () => S.boot && S.boot.me.isAgent;
+  const isAdmin = () => S.boot && S.boot.me.isAdmin;
+
+  function routeToParams(r) {
+    const p = {};
+    for (const k of Object.keys(r)) if (r[k] !== '' && r[k] != null) p[k] = String(r[k]);
+    return p;
+  }
+
+  function go(page, params, replace) {
+    S.route = Object.assign({ page }, params || {});
+    try {
+      google.script.history[replace ? 'replace' : 'push'](S.route, routeToParams(S.route));
+    } catch (e) {
+      /* history is unavailable outside Apps Script */
+    }
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-go]');
+    if (!a) return;
+    e.preventDefault();
+    const params = a.dataset.params ? JSON.parse(a.dataset.params) : {};
+    go(a.dataset.go, params);
+  });
+  const link = (page, params, text, cls) =>
+    '<a href="#" class="' + (cls || '') + '" data-go="' + esc(page) + '" data-params="' + esc(JSON.stringify(params || {})) + '">' + text + '</a>';
+
+  // ---------- shell ----------
+  function shell() {
+    const me = S.boot.me;
+    const r = S.route;
+    const item = (page, params, text, active) => link(page, params, '<span>' + esc(text) + '</span>', active ? 'active' : '');
+    const tv = r.page === 'tickets' ? r.view : null;
+    let nav = '';
+    if (isAgent()) {
+      nav += item('dashboard', {}, 'Dashboard', r.page === 'dashboard');
+      nav += '<div class="nav-section">Tickets</div>';
+      nav += item('tickets', { view: 'mine' }, 'Assigned to me', tv === 'mine');
+      nav += item('tickets', { view: 'unassigned' }, 'Unassigned', tv === 'unassigned');
+      nav += item('tickets', { view: 'awaiting' }, 'Awaiting our reply', tv === 'awaiting');
+      nav += item('tickets', { view: 'open' }, 'All open', tv === 'open');
+      nav += item('tickets', { view: 'overdue' }, 'Overdue', tv === 'overdue');
+      nav += item('tickets', { view: 'all' }, 'All tickets', tv === 'all');
+      nav += item('new', {}, '+ New ticket', r.page === 'new');
+      nav += '<div class="nav-section">My requests</div>';
+      nav += item('tickets', { view: 'requested' }, 'My tickets', tv === 'requested');
+    } else {
+      nav += item('tickets', { view: 'requested' }, 'My tickets', tv === 'requested' || r.page === 'home');
+      nav += item('new', {}, '+ New ticket', r.page === 'new');
+    }
+    if (isAgent()) {
+      nav += '<div class="nav-section">' + (isAdmin() ? 'Admin' : 'Team') + '</div>';
+      if (isAdmin()) nav += item('admin-rules', {}, 'Assignment rules', r.page === 'admin-rules');
+      nav += item('admin-teams', {}, 'Teams', r.page === 'admin-teams');
+      nav += item('admin-users', {}, 'Users', r.page === 'admin-users');
+      nav += item('admin-canned', {}, 'Canned responses', r.page === 'admin-canned');
+      if (isAdmin()) {
+        nav += item('admin-categories', {}, 'Categories', r.page === 'admin-categories');
+        nav += item('admin-settings', {}, 'Settings', r.page === 'admin-settings');
+        nav += item('admin-mail', {}, 'Mail log', r.page === 'admin-mail');
+      }
+    }
+    return (
+      '<div class="shell"><aside class="sidebar"><div class="brand"><div class="brand-mark">✓</div>' + esc(me.helpdeskName) + '</div>' + nav +
+      '<div class="spacer"></div><div class="userbox"><div><strong>' + esc(me.name) + '</strong><div class="muted small">' + esc(me.email) + '</div><div class="muted small">' +
+      esc(label(me.role)) + '</div></div></div></aside><main class="main" id="main"><div class="loading">Loading…</div></main></div>'
+    );
+  }
+
+  let renderSeq = 0;
+  async function render() {
+    const seq = ++renderSeq;
+    $('#app').innerHTML = shell();
+    const main = $('#main');
+    const r = S.route;
+    const page = r.page === 'home' ? (isAgent() ? 'dashboard' : 'tickets') : r.page;
+    const fn = PAGES[page] || PAGES.notfound;
+    try {
+      await fn(main, r, () => seq === renderSeq);
+    } catch (e) {
+      if (seq === renderSeq) main.innerHTML = '<div class="error">' + esc(e.message) + '</div>';
+    }
+  }
+
+  // ---------- pages ----------
+  const PAGES = {};
+
+  PAGES.notfound = (main) => {
+    main.innerHTML = '<h1>Not found</h1><p>' + link('home', {}, 'Go home') + '</p>';
+  };
+
+  PAGES.dashboard = async (main, r, current) => {
+    if (!isAgent()) return go('tickets', { view: 'requested' }, true);
+    const d = await call('dashboard');
+    if (!current()) return;
+    const tile = (k, v, view, alert) => link('tickets', { view }, '<div class="k">' + esc(k) + '</div><div class="v">' + v + '</div>', 'tile' + (alert && v ? ' alert' : ''));
+    const max = Math.max(1, ...d.days.map((x) => x.created));
+    const bars = d.days
+      .map((x) => '<div class="bar-col"><div class="tip">' + esc(x.day) + ': ' + x.created + ' created, ' + x.resolved + ' resolved</div><div class="bar" style="height:' + (x.created / max) * 100 + '%"></div></div>')
+      .join('');
+    const axis = d.days.map((x, i) => '<span>' + (i % 3 === 0 || i === d.days.length - 1 ? esc(x.day.slice(5)) : '') + '</span>').join('');
+    const hbars = (obj) => {
+      const entries = Object.entries(obj).sort((a, b) => b[1] - a[1]);
+      if (!entries.length) return '<div class="muted">Nothing open.</div>';
+      const m = Math.max(...entries.map((e) => e[1]));
+      return entries.map((e) => '<div class="hbar"><span>' + esc(e[0]) + '</span><div class="track"><div class="fill" style="width:' + (e[1] / m) * 100 + '%"></div></div><span class="n">' + e[1] + '</span></div>').join('');
+    };
+    main.innerHTML =
+      '<div class="topline"><h1>Dashboard</h1>' + link('new', {}, '+ New ticket', 'btn primary') + '</div>' +
+      '<div class="tiles">' + tile('Assigned to me', d.mine, 'mine') + tile('Unassigned', d.unassigned, 'unassigned', true) + tile('Awaiting our reply', d.awaiting, 'awaiting') +
+      tile('All open', d.open, 'open') + tile('Overdue', d.overdue, 'overdue', true) + '</div>' +
+      '<div class="grid2"><div class="card"><h2>Tickets created, last 14 days</h2><div class="bars">' + bars + '</div><div class="bars-axis">' + axis + '</div>' +
+      '<p class="muted small">Average first response (30 days): ' + (d.avgFirstResponseHours == null ? '—' : d.avgFirstResponseHours.toFixed(1) + ' h') + '</p></div>' +
+      '<div class="card"><h2>Open by team</h2>' + hbars(d.byTeam) + '<h2 style="margin-top:18px">Open by agent</h2>' + hbars(d.byAgent) + '</div></div>' +
+      '<div class="card" style="margin-top:16px"><h2>Recently updated</h2>' + ticketTable(d.recent, { compact: true }) + '</div>';
+  };
+
+  function ticketTable(items, o) {
+    o = o || {};
+    if (!items.length) return '<div class="empty">' + esc(o.empty || 'No tickets here.') + '</div>';
+    const staff = isAgent() && !o.requesterView;
+    const sortTh = (key, text) => (o.sortable ? '<th class="sortable" data-sort="' + key + '">' + esc(text) + (o.sort === key ? (o.dir === 'asc' ? ' ▲' : ' ▼') : '') + '</th>' : '<th>' + esc(text) + '</th>');
+    let h = '<div class="table-wrap"><table class="list"><thead><tr>' + (o.select ? '<th class="sel-col"><input type="checkbox" id="sel-all"></th>' : '') + sortTh('id', '#') + sortTh('subject', 'Subject');
+    h += staff ? '<th>Requester</th>' + sortTh('status', 'Status') + sortTh('priority', 'Priority') + '<th>Assignee</th>' + (o.compact ? '' : '<th>Team</th>') : sortTh('status', 'Status');
+    h += sortTh('updatedAt', 'Updated') + '</tr></thead><tbody>';
+    for (const t of items) {
+      h += '<tr class="clickable" data-open="' + t.id + '">' + (o.select ? '<td class="sel-col"><input type="checkbox" class="sel" value="' + t.id + '"></td>' : '') + '<td class="muted">#' + t.id + '</td><td>' + esc(t.subject) + ' ' + tags(t.tags) +
+        (t.overdue ? ' <span class="overdue small">overdue</span>' : '') + '</td>';
+      if (staff) h += '<td>' + esc(t.requesterName) + '</td><td>' + badge(t.status) + '</td><td>' + prio(t.priority) + '</td><td>' + (esc(t.assigneeName) || '<span class="muted">—</span>') + '</td>' + (o.compact ? '' : '<td>' + (esc(t.teamName) || '<span class="muted">—</span>') + '</td>');
+      else h += '<td>' + badge(t.status) + '</td>';
+      h += '<td class="muted" title="' + esc(when(t.updatedAt)) + '">' + esc(ago(t.updatedAt)) + '</td></tr>';
+    }
+    return h + '</tbody></table></div>';
+  }
+
+  document.addEventListener('click', (e) => {
+    const row = e.target.closest('tr[data-open]');
+    if (!row || e.target.closest('input, a, button')) return;
+    go('ticket', { id: Number(row.dataset.open) });
+  });
+
+  const VIEW_TITLES = { mine: 'Assigned to me', unassigned: 'Unassigned', awaiting: 'Awaiting our reply', open: 'All open tickets', overdue: 'Overdue', resolved: 'Resolved & closed', all: 'All tickets', requested: 'My tickets' };
+
+  PAGES.tickets = async (main, r, current) => {
+    const view = r.view || (isAgent() ? 'open' : 'requested');
+    const staffView = isAgent() && view !== 'requested';
+    const q = { view, q: r.q || '', status: r.status || '', priority: r.priority || '', teamId: r.teamId || '', assignee: r.assignee || '', page: Number(r.p) || 1, sort: r.sort || 'updatedAt', dir: r.dir || 'desc', pageSize: 25 };
+    const res = await call('listTickets', q);
+    if (!current()) return;
+    const B = S.boot;
+    const statusOpts = B.statuses.map((s) => ({ value: s, label: label(s) }));
+    let filters = '<form class="filters" id="filters"><input type="search" name="q" placeholder="Search subject, people, text or #id" value="' + esc(q.q) + '">';
+    filters += '<select name="status">' + opts(statusOpts, q.status, 'Any status') + '</select>';
+    if (staffView) {
+      filters += '<select name="priority">' + opts(B.priorities.map((p) => ({ value: p, label: label(p) })), q.priority, 'Any priority') + '</select>';
+      filters += '<select name="teamId">' + opts(B.teams.map((t) => ({ value: t.id, label: t.name })), q.teamId, 'Any team') + '</select>';
+      if (view !== 'mine' && view !== 'unassigned')
+        filters += '<select name="assignee">' + opts([{ value: 'none', label: 'Unassigned' }].concat(B.agents.map((a) => ({ value: a.email, label: a.name }))), q.assignee, 'Any assignee') + '</select>';
+    }
+    filters += '<button class="btn">Filter</button></form>';
+    const pages = Math.max(1, Math.ceil(res.total / res.pageSize));
+    main.innerHTML =
+      '<div class="topline"><h1>' + esc(VIEW_TITLES[view] || 'Tickets') + ' <span class="muted" style="font-weight:400">(' + res.total + ')</span></h1>' + link('new', {}, '+ New ticket', 'btn primary') + '</div>' + filters +
+      (staffView
+        ? '<div class="bulkbar" id="bulk" hidden><span id="bulk-n"></span><select id="bulk-assignee">' + opts(B.agents.map((a) => ({ value: a.email, label: a.name })), '', 'Assign to…') + '</select><select id="bulk-status">' +
+          opts(statusOpts, '', 'Set status…') + '</select><select id="bulk-priority">' + opts(B.priorities.map((p) => ({ value: p, label: label(p) })), '', 'Set priority…') + '</select><button class="btn sm primary" id="bulk-apply">Apply</button></div>'
+        : '') +
+      ticketTable(res.items, { select: staffView, sortable: true, sort: q.sort, dir: q.dir, requesterView: !staffView, empty: view === 'requested' ? "You haven't opened any tickets yet." : 'No tickets match.' }) +
+      (res.total > res.pageSize
+        ? '<div class="pager"><span>Page ' + res.page + ' of ' + pages + '</span><span class="row"><button class="btn sm" id="prev"' + (res.page <= 1 ? ' disabled' : '') + '>‹ Previous</button><button class="btn sm" id="next"' + (res.page >= pages ? ' disabled' : '') + '>Next ›</button></span></div>'
+        : '');
+    const nav = (patch) => go('tickets', Object.assign({}, r, { view }, patch));
+    $('#filters').onsubmit = (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const patch = { p: '' };
+      for (const [k, v] of f.entries()) patch[k] = v;
+      nav(patch);
+    };
+    $$('#filters select').forEach((s) => (s.onchange = () => $('#filters').requestSubmit()));
+    $$('th[data-sort]').forEach((th) => (th.onclick = () => nav({ sort: th.dataset.sort, dir: q.sort === th.dataset.sort && q.dir === 'desc' ? 'asc' : 'desc', p: '' })));
+    if ($('#prev')) $('#prev').onclick = () => nav({ p: res.page - 1 });
+    if ($('#next')) $('#next').onclick = () => nav({ p: res.page + 1 });
+    if (staffView) {
+      const selected = () => $$('.sel:checked').map((x) => Number(x.value));
+      const upd = () => {
+        const n = selected().length;
+        $('#bulk').hidden = !n;
+        $('#bulk-n').textContent = n + ' selected';
+      };
+      $$('.sel').forEach((c) => (c.onchange = upd));
+      if ($('#sel-all'))
+        $('#sel-all').onchange = (e) => {
+          $$('.sel').forEach((c) => (c.checked = e.target.checked));
+          upd();
+        };
+      $('#bulk-apply').onclick = async (e) => {
+        const patch = {};
+        if ($('#bulk-assignee').value) patch.assigneeEmail = $('#bulk-assignee').value;
+        if ($('#bulk-status').value) patch.status = $('#bulk-status').value;
+        if ($('#bulk-priority').value) patch.priority = $('#bulk-priority').value;
+        if (!Object.keys(patch).length) return toast('Choose what to change first.', true);
+        const done = busy(e.target, 'Applying…');
+        try {
+          const out = await call('bulkUpdate', { ids: selected(), patch });
+          toast(out.updated + ' tickets updated');
+          render();
+        } catch (err) {
+          fail(err);
+        } finally {
+          done();
+        }
+      };
+    }
+  };
+
+  PAGES.ticket = async (main, r, current) => {
+    const d = await call('getTicket', { id: r.id });
+    if (!current()) return;
+    drawTicket(main, d);
+  };
+
+  function attachmentsHtml(ticketId, list) {
+    if (!list || !list.length) return '';
+    return '<div class="atts">' + list.map((a) => '<button class="att" data-dl="' + esc(a.fileId) + '" data-ticket="' + ticketId + '">📎 ' + esc(a.name) + ' <span class="muted">' + size(a.size) + '</span></button>').join('') + '</div>';
+  }
+
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-dl]');
+    if (!b) return;
+    e.preventDefault();
+    try {
+      b.disabled = true;
+      const f = await call('getAttachment', { ticketId: Number(b.dataset.ticket), fileId: b.dataset.dl });
+      const bin = atob(f.data);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([bytes], { type: f.mimeType }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        a.remove();
+      }, 2000);
+    } catch (err) {
+      fail(err);
+    } finally {
+      b.disabled = false;
+    }
+  });
+
+  function eventText(e) {
+    const d = e.data || {};
+    const name = (email) => {
+      const a = S.boot.agents.find((x) => x.email === email);
+      return a ? a.name : email || 'nobody';
+    };
+    const team = (id) => (S.boot.teams.find((t) => t.id === id) || {}).name || 'none';
+    const cat = (id) => (S.boot.categories.find((c) => c.id === id) || {}).name || 'none';
+    switch (e.type) {
+      case 'created': return 'created the ticket via ' + label(d.channel);
+      case 'auto_assigned': return 'auto-assigned' + (d.rules && d.rules.length ? ' by rule ' + d.rules.map((x) => '“' + x.name + '” (' + x.hits.join(', ') + ')').join(', ') : '') + (d.teamId ? ' → ' + team(d.teamId) : '') + (d.assignee ? ' → ' + name(d.assignee) : '');
+      case 'status': return 'changed status ' + label(d.from) + ' → ' + label(d.to) + (d.reason ? ' (' + d.reason + ')' : '');
+      case 'priority': return 'changed priority ' + label(d.from) + ' → ' + label(d.to);
+      case 'assignee': return 'assigned to ' + name(d.to);
+      case 'team': return 'moved to team ' + team(d.to);
+      case 'category': return 'set category ' + cat(d.to);
+      case 'subject': return 'renamed the ticket';
+      case 'tags': return 'set tags ' + (d.to || []).join(', ');
+      case 'watchers': return 'updated CCs';
+      case 'merged_into': return 'merged into #' + d.ticketId;
+      case 'merged_from': return 'merged in #' + d.ticketId;
+      case 'follow_up_of': return 'follow-up of #' + d.ticketId;
+      case 'sla_overdue': return 'passed its SLA target';
+      default: return label(e.type);
+    }
+  }
+
+  function drawTicket(main, d) {
+    const t = d.ticket;
+    const B = S.boot;
+    const staff = isAgent();
+    const msgs = d.messages
+      .map(
+        (m, i) =>
+          '<div class="msg' + (m.internal ? ' internal' : '') + (m.fromStaff && !m.internal ? ' staff' : '') + '"><div class="msg-head"><span><strong>' + esc(m.authorName) + '</strong> ' +
+          (m.internal ? '· internal note' : i === 0 ? '· opened via ' + esc(label(m.channel)) : m.channel === 'EMAIL' ? '· by email' : '') + '</span><span title="' + esc(when(m.createdAt)) + '">' + esc(ago(m.createdAt)) +
+          '</span></div><div class="msg-body">' + esc(m.body) + '</div>' + attachmentsHtml(t.id, m.attachments) + '</div>',
+      )
+      .join('');
+    const closed = t.status === 'CLOSED';
+    let composer = '';
+    if (staff || !closed) {
+      composer =
+        '<form class="composer" id="composer">' +
+        (staff ? '<div class="tabs"><button type="button" class="active" data-mode="reply">Reply to requester</button><button type="button" data-mode="note">Internal note</button></div>' : '') +
+        '<textarea name="body" placeholder="' + (staff ? 'Write a reply… it will be emailed to ' + esc(t.requesterName) : 'Add a reply or more details…') + '"></textarea>' +
+        '<div class="composer-foot"><div class="row">' +
+        (staff && B.canned.length ? '<select id="canned" style="width:auto">' + opts(B.canned.map((c) => ({ value: c.id, label: c.title })), '', 'Insert canned response…') + '</select>' : '') +
+        '<input type="file" name="files" multiple style="width:auto;border:none"></div><div class="row">' +
+        (staff ? '<select name="status" style="width:auto">' + opts([{ value: '', label: 'Send' }, { value: 'PENDING', label: 'Send & set Pending' }, { value: 'ON_HOLD', label: 'Send & set On hold' }, { value: 'RESOLVED', label: 'Send & Resolve' }], '') + '</select>' : '') +
+        '<button class="btn primary" type="submit" id="send">Send</button></div></div></form>';
+    } else composer = '<div class="empty">This ticket is closed. ' + link('new', {}, 'Open a new ticket') + ' if you need more help.</div>';
+
+    let side = '';
+    if (staff) {
+      side =
+        '<form class="card props" id="props"><h3>Properties</h3>' +
+        '<label class="field">Status<select name="status">' + opts(B.statuses.map((s) => ({ value: s, label: label(s) })), t.status) + '</select></label>' +
+        '<label class="field">Priority<select name="priority">' + opts(B.priorities.map((p) => ({ value: p, label: label(p) })), t.priority) + '</select></label>' +
+        '<label class="field">Assignee<select name="assigneeEmail">' + opts(B.agents.map((a) => ({ value: a.email, label: a.name + (a.available ? '' : ' (away)') })), t.assigneeEmail, 'Unassigned') + '</select></label>' +
+        '<label class="field">Team<select name="teamId">' + opts(B.teams.map((x) => ({ value: x.id, label: x.name })), t.teamId, 'No team') + '</select></label>' +
+        '<label class="field">Category<select name="categoryId">' + opts(B.categories.map((c) => ({ value: c.id, label: c.name })), t.categoryId, 'None') + '</select></label>' +
+        '<label class="field">Tags<input name="tags" value="' + esc((t.tags || []).join(', ')) + '" placeholder="comma separated"></label>' +
+        '<label class="field">CC (also get replies)<input name="watchers" value="' + esc((t.watchers || []).join(', ')) + '" placeholder="emails, comma separated"></label>' +
+        '<div class="row"><button class="btn primary sm" type="submit">Save changes</button>' + (t.assigneeEmail !== B.me.email ? '<button class="btn sm" type="button" id="take">Assign to me</button>' : '') + '</div></form>';
+    }
+    side +=
+      '<div class="card props"' + (staff ? ' style="margin-top:12px"' : '') + '><h3>Details</h3><dl>' +
+      '<dt>Requester</dt><dd>' + esc(t.requesterName) + '<br><span class="muted small">' + esc(t.requesterEmail) + '</span></dd>' +
+      '<dt>Status</dt><dd>' + badge(t.status) + '</dd>' +
+      (staff ? '' : '<dt>Assigned</dt><dd>' + (esc(t.assigneeName) || 'Not yet') + '</dd>') +
+      '<dt>Created</dt><dd>' + esc(when(t.createdAt)) + '</dd>' +
+      (t.firstResponseAt ? '<dt>First reply</dt><dd>' + esc(when(t.firstResponseAt)) + '</dd>' : t.firstResponseDue && staff ? '<dt>Reply due</dt><dd class="' + (t.firstResponseDue < new Date().toISOString() ? 'overdue' : '') + '">' + esc(ago(t.firstResponseDue)) + '</dd>' : '') +
+      (t.resolutionDue && staff && !t.resolvedAt ? '<dt>Resolve by</dt><dd class="' + (t.overdue ? 'overdue' : '') + '">' + esc(when(t.resolutionDue)) + '</dd>' : '') +
+      (t.resolvedAt ? '<dt>Resolved</dt><dd>' + esc(when(t.resolvedAt)) + '</dd>' : '') +
+      (t.categoryName ? '<dt>Category</dt><dd>' + esc(t.categoryName) + '</dd>' : '') +
+      (staff && t.autoRules ? '<dt>Rules</dt><dd>' + esc(t.autoRules) + '</dd>' : '') +
+      (t.sourceUrl ? '<dt>Page</dt><dd><a href="' + esc(t.sourceUrl) + '" target="_blank" rel="noopener">' + esc(t.sourceUrl.replace(/^https?:\/\//, '').slice(0, 60)) + '</a></dd>' : '') +
+      (t.mergedInto ? '<dt>Merged</dt><dd>' + link('ticket', { id: t.mergedInto }, 'into #' + t.mergedInto) + '</dd>' : '') +
+      '</dl>' + (staff && !t.mergedInto ? '<button class="btn sm" id="merge" style="margin-top:8px">Merge into another ticket…</button>' : '') + '</div>';
+    if (staff && d.events.length)
+      side += '<div class="card" style="margin-top:12px"><h3>Activity</h3><div class="timeline">' + d.events.map((e) => '<div><strong>' + esc(e.actor) + '</strong> ' + esc(eventText(e)) + ' <span class="muted">· ' + esc(ago(e.at)) + '</span></div>').join('') + '</div></div>';
+
+    main.innerHTML =
+      '<div class="topline"><div><div class="muted small">' + link('tickets', { view: staff ? 'open' : 'requested' }, '← Tickets') + ' · #' + t.id + '</div><h1 style="margin-top:4px">' + esc(t.subject) + '</h1>' +
+      '<div class="row small">' + badge(t.status) + prio(t.priority) + tags(t.tags) + (t.overdue ? '<span class="overdue">Overdue</span>' : '') + '</div></div></div>' +
+      '<div class="ticket-layout"><div class="conv">' + msgs + composer + '</div><div>' + side + '</div></div>';
+
+    // composer
+    const form = $('#composer');
+    if (form) {
+      let mode = 'reply';
+      $$('[data-mode]', form).forEach(
+        (b) =>
+          (b.onclick = () => {
+            mode = b.dataset.mode;
+            $$('[data-mode]', form).forEach((x) => x.classList.toggle('active', x === b));
+            form.classList.toggle('internal', mode === 'note');
+            $('textarea', form).placeholder = mode === 'note' ? 'Internal note — only agents can see this' : 'Write a reply… it will be emailed to ' + t.requesterName;
+            $('#send').textContent = mode === 'note' ? 'Add note' : 'Send';
+          }),
+      );
+      if ($('#canned'))
+        $('#canned').onchange = (e) => {
+          const c = B.canned.find((x) => x.id === e.target.value);
+          if (c) {
+            const ta = $('textarea', form);
+            ta.value = (ta.value ? ta.value.replace(/\s*$/, '\n\n') : '') + c.body.replace(/\{\{\s*name\s*\}\}/g, t.requesterName.split(' ')[0]);
+            ta.focus();
+          }
+          e.target.value = '';
+        };
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const body = $('textarea', form).value.trim();
+        if (!body) return toast('Write a message first.', true);
+        const done = busy($('#send'), 'Sending…');
+        try {
+          const files = await readFiles($('[name=files]', form));
+          const out = await call('reply', { ticketId: t.id, body, internal: mode === 'note', status: form.status ? form.status.value : '', files });
+          toast(mode === 'note' ? 'Note added' : staff ? 'Reply sent' : 'Reply added');
+          drawTicket(main, out);
+        } catch (err) {
+          fail(err);
+          done();
+        }
+      };
+    }
+    const props = $('#props');
+    if (props) {
+      props.onsubmit = async (e) => {
+        e.preventDefault();
+        const f = new FormData(props);
+        const patch = {};
+        for (const [k, v] of f.entries()) patch[k] = v;
+        const done = busy($('button[type=submit]', props));
+        try {
+          drawTicket(main, await call('updateTicket', { id: t.id, patch }));
+          toast('Saved');
+        } catch (err) {
+          fail(err);
+          done();
+        }
+      };
+      if ($('#take'))
+        $('#take').onclick = async () => {
+          try {
+            drawTicket(main, await call('updateTicket', { id: t.id, patch: { assigneeEmail: B.me.email } }));
+            toast('Assigned to you');
+          } catch (err) {
+            fail(err);
+          }
+        };
+    }
+    if ($('#merge'))
+      $('#merge').onclick = () =>
+        modal(
+          'Merge #' + t.id + ' into another ticket',
+          '<p class="muted">The conversation moves to the other ticket, the requester and CCs are added there, and #' + t.id + ' is closed.</p><label class="field">Ticket number to merge into<input name="into" inputmode="numeric" required placeholder="e.g. 42"></label>',
+          async (f) => {
+            const into = Number(String(f.into.value).replace('#', ''));
+            if (!into) throw new Error('Enter a ticket number.');
+            const out = await call('mergeTicket', { id: t.id, intoId: into });
+            toast('Merged into #' + into);
+            go('ticket', { id: out.ticket.id });
+          },
+          'Merge',
+        );
+  }
+
+  PAGES.new = async (main) => {
+    const B = S.boot;
+    const staff = isAgent();
+    main.innerHTML =
+      '<h1>New ticket</h1><form class="card stack" id="new" style="max-width:760px">' +
+      (staff ? '<div class="grid2"><label class="field">Requester email<input name="requesterEmail" type="email" placeholder="Leave blank for yourself"></label><label class="field">Requester name<input name="requesterName" placeholder="Optional"></label></div>' : '') +
+      '<label class="field">Subject<input name="subject" required maxlength="500" placeholder="Short summary, e.g. “Printer in the office won’t print”"></label>' +
+      '<label class="field">Description<textarea name="description" required rows="7" placeholder="What happened? What were you trying to do? Any error messages?"></textarea></label>' +
+      '<div class="grid2"><label class="field">Priority<select name="priority">' + opts(B.priorities.map((p) => ({ value: p, label: label(p) })), 'NORMAL') + '</select></label>' +
+      '<label class="field">Category<select name="categoryId">' + opts(B.categories.map((c) => ({ value: c.id, label: c.name })), '', '— choose —') + '</select></label></div>' +
+      (staff
+        ? '<div class="grid2"><label class="field">Team<select name="teamId">' + opts(B.teams.map((x) => ({ value: x.id, label: x.name })), '', 'Use assignment rules') + '</select></label><label class="field">Assignee<select name="assigneeEmail">' +
+          opts(B.agents.map((a) => ({ value: a.email, label: a.name })), '', 'Use assignment rules') + '</select></label></div><label class="field">Tags<input name="tags" placeholder="comma separated"></label>'
+        : '') +
+      '<label class="field">CC (optional)<input name="watchers" placeholder="Other people to keep informed, comma separated"></label>' +
+      '<label class="field">Attachments<input type="file" name="files" multiple></label>' +
+      '<div class="row"><button class="btn primary" type="submit">Submit ticket</button><span class="hint">You can also email ' + esc(B.mailbox || 'the help desk') + ' to open a ticket.</span></div></form>';
+    $('#new').onsubmit = async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const f = new FormData(form);
+      const args = {};
+      for (const [k, v] of f.entries()) if (k !== 'files') args[k] = v;
+      const done = busy($('button[type=submit]', form), 'Submitting…');
+      try {
+        args.files = await readFiles(form.files);
+        const t = await call('createTicket', args);
+        toast('Ticket #' + t.id + ' created');
+        go('ticket', { id: t.id });
+      } catch (err) {
+        fail(err);
+        done();
+      }
+    };
+  };
+
+  // ---------- admin ----------
+  PAGES['admin-rules'] = async (main, r, current) => {
+    const rules = await call('listRules');
+    if (!current()) return;
+    const B = S.boot;
+    const teamName = (id) => (B.teams.find((t) => t.id === id) || {}).name || '';
+    const catName = (id) => (B.categories.find((c) => c.id === id) || {}).name || '';
+    const agentName = (e) => (B.agents.find((a) => a.email === e) || {}).name || e;
+    const rows = rules
+      .map((x, i) => {
+        const actions = [x.assignTeamId ? 'Team: ' + teamName(x.assignTeamId) : '', x.assignAgentEmail ? 'Agent: ' + agentName(x.assignAgentEmail) : '', x.setPriority ? 'Priority: ' + label(x.setPriority) : '', x.setCategoryId ? 'Category: ' + catName(x.setCategoryId) : '', x.addTags.length ? 'Tags: ' + x.addTags.join(', ') : '', x.stopProcessing ? 'Stop' : '']
+          .filter(Boolean)
+          .join(' · ');
+        return '<tr class="' + (x.enabled ? '' : 'rule-off') + '"><td class="muted">' + (i + 1) + '</td><td><strong>' + esc(x.name) + '</strong><div class="kw muted">' + esc(label(x.matchMode)) + ' of: ' + esc(x.keywords.join(', ')) +
+          (x.excludeKeywords.length ? ' · not: ' + esc(x.excludeKeywords.join(', ')) : '') + ' <span class="small">(' + esc(label(x.matchField)) + ')</span></div></td><td class="small">' + esc(actions) + '</td><td class="muted">' + (x.hitCount || 0) +
+          '</td><td><div class="row"><button class="btn sm" data-up="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button class="btn sm" data-down="' + i + '"' + (i === rules.length - 1 ? ' disabled' : '') + '>↓</button><button class="btn sm" data-edit="' + esc(x.id) + '">Edit</button></div></td></tr>';
+      })
+      .join('');
+    main.innerHTML =
+      '<div class="topline"><h1>Assignment rules</h1><button class="btn primary" id="add">+ New rule</button></div>' +
+      '<p class="muted">Rules run top to bottom on every new ticket (email, web and extension). For each setting, the first matching rule wins; tags from all matching rules are added. ' +
+      'Keywords: <span class="kw">printer</span> whole word · <span class="kw">print*</span> starts with · <span class="kw">out of office</span> phrase · <span class="kw">/vpn|remote/</span> regular expression.</p>' +
+      '<div class="card stack" style="margin-bottom:16px"><h3>Try it</h3><div class="grid2"><input id="t-subj" placeholder="Subject"><input id="t-desc" placeholder="Description"></div><div id="t-out" class="muted small">Type a sample subject to see which rules match.</div></div>' +
+      (rules.length ? '<div class="table-wrap"><table class="list"><thead><tr><th>#</th><th>Rule</th><th>Actions</th><th>Hits</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<div class="empty">No rules yet.</div>');
+    const ids = rules.map((x) => x.id);
+    const move = async (i, d) => {
+      const next = ids.slice();
+      next.splice(i + d, 0, next.splice(i, 1)[0]);
+      try {
+        await call('reorderRules', { ids: next });
+        render();
+      } catch (e) {
+        fail(e);
+      }
+    };
+    $$('[data-up]').forEach((b) => (b.onclick = () => move(Number(b.dataset.up), -1)));
+    $$('[data-down]').forEach((b) => (b.onclick = () => move(Number(b.dataset.down), 1)));
+    $$('[data-edit]').forEach((b) => (b.onclick = () => ruleForm(rules.find((x) => x.id === b.dataset.edit))));
+    $('#add').onclick = () => ruleForm(null);
+    let timer;
+    const test = () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const subject = $('#t-subj').value;
+        const description = $('#t-desc').value;
+        if (!subject && !description) return;
+        try {
+          const o = await call('testRules', { subject, description });
+          $('#t-out').innerHTML = o.matchedRules.length
+            ? '<div class="rule-hit">Matches: ' + o.matchedRules.map((m) => '<strong>' + esc(m.name) + '</strong> (' + esc(m.hits.join(', ')) + ')').join(', ') + '<br>→ ' +
+              esc([o.teamName ? 'Team ' + o.teamName : '', o.agent ? 'Agent ' + o.agent : '', o.priority ? 'Priority ' + label(o.priority) : '', o.categoryName ? 'Category ' + o.categoryName : '', o.tags.length ? 'Tags ' + o.tags.join(', ') : ''].filter(Boolean).join(' · ')) + '</div>'
+            : 'No rule matches.' + (o.teamName ? ' The ticket would go to ' + esc(o.teamName) + '.' : '');
+        } catch (e) {
+          fail(e);
+        }
+      }, 350);
+    };
+    $('#t-subj').oninput = test;
+    $('#t-desc').oninput = test;
+  };
+
+  function ruleForm(x) {
+    const B = S.boot;
+    x = x || { enabled: true, matchField: 'BOTH', matchMode: 'ANY', keywords: [], excludeKeywords: [], wholeWord: true, addTags: [], stopProcessing: false };
+    modal(
+      x.id ? 'Edit rule' : 'New rule',
+      '<label class="field">Name<input name="name" required value="' + esc(x.name || '') + '" placeholder="e.g. Printers"></label>' +
+        '<label class="field">Keywords (comma or one per line)<textarea name="keywords" rows="3" class="kw">' + esc(x.keywords.join(', ')) + '</textarea></label>' +
+        '<label class="field">Unless it contains (optional)<input name="excludeKeywords" class="kw" value="' + esc(x.excludeKeywords.join(', ')) + '"></label>' +
+        '<div class="grid2"><label class="field">Look in<select name="matchField">' + opts([{ value: 'BOTH', label: 'Subject and description' }, { value: 'SUBJECT', label: 'Subject only' }, { value: 'DESCRIPTION', label: 'Description only' }], x.matchField) + '</select></label>' +
+        '<label class="field">Match<select name="matchMode">' + opts([{ value: 'ANY', label: 'Any keyword' }, { value: 'ALL', label: 'All keywords' }], x.matchMode) + '</select></label></div>' +
+        '<label class="check"><input type="checkbox" name="wholeWord"' + (x.wholeWord ? ' checked' : '') + '> Whole words only (recommended)</label>' +
+        '<h3 style="margin-top:6px">Then</h3><div class="grid2"><label class="field">Assign to team<select name="assignTeamId">' + opts(B.teams.map((t) => ({ value: t.id, label: t.name })), x.assignTeamId, '—') + '</select></label>' +
+        '<label class="field">Or a specific agent<select name="assignAgentEmail">' + opts(B.agents.map((a) => ({ value: a.email, label: a.name })), x.assignAgentEmail, '—') + '</select></label>' +
+        '<label class="field">Set priority<select name="setPriority">' + opts(B.priorities.map((p) => ({ value: p, label: label(p) })), x.setPriority, '—') + '</select></label>' +
+        '<label class="field">Set category<select name="setCategoryId">' + opts(B.categories.map((c) => ({ value: c.id, label: c.name })), x.setCategoryId, '—') + '</select></label></div>' +
+        '<label class="field">Add tags<input name="addTags" value="' + esc(x.addTags.join(', ')) + '"></label>' +
+        '<label class="check"><input type="checkbox" name="stopProcessing"' + (x.stopProcessing ? ' checked' : '') + '> Stop checking later rules when this one matches</label>' +
+        '<label class="check"><input type="checkbox" name="enabled"' + (x.enabled ? ' checked' : '') + '> Enabled</label>' +
+        (x.id ? '<div><button type="button" class="btn sm danger" id="del-rule">Delete rule</button></div>' : ''),
+      async (f) => {
+        await call('saveRule', {
+          id: x.id,
+          name: f.name.value,
+          keywords: f.keywords.value,
+          excludeKeywords: f.excludeKeywords.value,
+          matchField: f.matchField.value,
+          matchMode: f.matchMode.value,
+          wholeWord: f.wholeWord.checked,
+          assignTeamId: f.assignTeamId.value,
+          assignAgentEmail: f.assignAgentEmail.value,
+          setPriority: f.setPriority.value,
+          setCategoryId: f.setCategoryId.value,
+          addTags: f.addTags.value,
+          stopProcessing: f.stopProcessing.checked,
+          enabled: f.enabled.checked,
+        });
+        toast('Rule saved');
+        render();
+      },
+    );
+    if ($('#del-rule'))
+      $('#del-rule').onclick = async () => {
+        if (!confirm('Delete the rule “' + x.name + '”?')) return;
+        try {
+          await call('deleteRule', { id: x.id });
+          $('#modal-root').innerHTML = '';
+          render();
+        } catch (e) {
+          fail(e);
+        }
+      };
+  }
+
+  PAGES['admin-teams'] = async (main, r, current) => {
+    const teams = await call('listTeams');
+    if (!current()) return;
+    const B = S.boot;
+    const name = (e) => (B.agents.find((a) => a.email === e) || {}).name || e;
+    const strategies = [
+      { value: 'ROUND_ROBIN', label: 'Round robin (take turns)' },
+      { value: 'LEAST_LOADED', label: 'Least open tickets' },
+      { value: 'NONE', label: 'Don’t auto-assign (team queue)' },
+    ];
+    main.innerHTML =
+      '<div class="topline"><h1>Teams</h1>' + (isAdmin() ? '<button class="btn primary" id="add">+ New team</button>' : '') + '</div>' +
+      '<p class="muted">When a rule (or the default team) sends a ticket to a team, an available member is picked using the team’s strategy. Members marked away on the Users page are skipped.</p>' +
+      (teams.length
+        ? '<div class="stack">' +
+          teams
+            .map(
+              (t) =>
+                '<div class="card"><div class="topline" style="margin-bottom:6px"><h2 style="margin:0">' + esc(t.name) + '</h2>' + (isAdmin() ? '<button class="btn sm" data-edit="' + esc(t.id) + '">Edit</button>' : '') + '</div><div class="muted small">' +
+                esc((strategies.find((s) => s.value === t.strategy) || {}).label || t.strategy) + (t.notifyEmail ? ' · notifications to ' + esc(t.notifyEmail) : '') + (S.boot.defaultTeamId === t.id ? ' · default team' : '') + '</div><p>' +
+                (t.members.length ? t.members.map((m) => '<span class="tag">' + esc(name(m)) + '</span>').join('') : '<span class="muted">No members yet</span>') + '</p></div>',
+            )
+            .join('') +
+          '</div>'
+        : '<div class="empty">No teams yet.</div>');
+    const form = (t) => {
+      t = t || { name: '', strategy: 'ROUND_ROBIN', members: [], notifyEmail: '' };
+      modal(
+        t.id ? 'Edit team' : 'New team',
+        '<label class="field">Name<input name="name" required value="' + esc(t.name) + '"></label>' +
+          '<label class="field">Members (emails, one per line — they become agents)<textarea name="members" rows="5">' + esc(t.members.join('\n')) + '</textarea></label>' +
+          '<label class="field">Auto-assign<select name="strategy">' + opts(strategies, t.strategy) + '</select></label>' +
+          '<label class="field">Send new-ticket alerts to (optional, e.g. a Google Group)<input name="notifyEmail" value="' + esc(t.notifyEmail || '') + '" placeholder="Default: all available members"></label>' +
+          (t.id ? '<div><button type="button" class="btn sm danger" id="del-team">Delete team</button></div>' : ''),
+        async (f) => {
+          await call('saveTeam', { id: t.id, name: f.name.value, members: f.members.value, strategy: f.strategy.value, notifyEmail: f.notifyEmail.value });
+          await refreshBoot();
+          toast('Team saved');
+          render();
+        },
+      );
+      if ($('#del-team'))
+        $('#del-team').onclick = async () => {
+          if (!confirm('Delete team ' + t.name + '? Rules that point to it will stop assigning.')) return;
+          await call('deleteTeam', { id: t.id }).catch(fail);
+          $('#modal-root').innerHTML = '';
+          await refreshBoot();
+          render();
+        };
+    };
+    if ($('#add')) $('#add').onclick = () => form(null);
+    $$('[data-edit]').forEach((b) => (b.onclick = () => form(teams.find((t) => t.id === b.dataset.edit))));
+  };
+
+  PAGES['admin-users'] = async (main, r, current) => {
+    const users = await call('listUsers');
+    if (!current()) return;
+    const admin = isAdmin();
+    const roleOpts = [{ value: 'REQUESTER', label: 'Requester' }, { value: 'AGENT', label: 'Agent' }, { value: 'ADMIN', label: 'Admin' }];
+    main.innerHTML =
+      '<div class="topline"><h1>Users</h1>' + (admin ? '<button class="btn primary" id="add">+ Add agent</button>' : '') + '</div>' +
+      '<p class="muted">Everyone at your domain can sign in and open tickets. People who email the help desk are added automatically. Make staff <strong>Agents</strong> to work tickets.</p>' +
+      '<div class="table-wrap"><table class="list"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Available</th><th>Active</th><th>Open tickets</th></tr></thead><tbody>' +
+      users
+        .map(
+          (u) =>
+            '<tr><td>' + esc(u.name) + '</td><td class="muted">' + esc(u.email) + '</td><td>' +
+            (admin && !u.bootstrap ? '<select data-role="' + esc(u.email) + '" style="width:auto">' + opts(roleOpts, u.role) + '</select>' : esc(label(u.role)) + (u.bootstrap ? ' <span class="muted small">(setup admin)</span>' : '')) + '</td><td>' +
+            (u.role !== 'REQUESTER' ? '<input type="checkbox" data-avail="' + esc(u.email) + '"' + (u.available ? ' checked' : '') + (admin || u.email === S.boot.me.email ? '' : ' disabled') + '>' : '') + '</td><td>' +
+            '<input type="checkbox" data-active="' + esc(u.email) + '"' + (u.active ? ' checked' : '') + (admin && !u.bootstrap ? '' : ' disabled') + '></td><td class="muted">' + u.openTickets + '</td></tr>',
+        )
+        .join('') +
+      '</tbody></table></div>';
+    const save = async (args) => {
+      try {
+        await call('saveUser', args);
+        await refreshBoot();
+        toast('Saved');
+      } catch (e) {
+        fail(e);
+        render();
+      }
+    };
+    $$('[data-role]').forEach((s) => (s.onchange = () => save({ email: s.dataset.role, role: s.value })));
+    $$('[data-avail]').forEach((c) => (c.onchange = () => save({ email: c.dataset.avail, available: c.checked })));
+    $$('[data-active]').forEach((c) => (c.onchange = () => save({ email: c.dataset.active, active: c.checked })));
+    if ($('#add'))
+      $('#add').onclick = () =>
+        modal('Add agent', '<label class="field">Email<input name="email" type="email" required placeholder="name@beth-tikvah.org"></label><label class="field">Name<input name="name" required></label><label class="field">Role<select name="role">' + opts(roleOpts.slice(1), 'AGENT') + '</select></label>', async (f) => {
+          await call('saveUser', { email: f.email.value, name: f.name.value, role: f.role.value });
+          await refreshBoot();
+          render();
+        });
+  };
+
+  PAGES['admin-categories'] = async (main, r, current) => {
+    const cats = await call('categories');
+    if (!current()) return;
+    main.innerHTML =
+      '<div class="topline"><h1>Categories</h1></div><form class="row" id="add" style="margin-bottom:14px;max-width:520px"><input name="name" placeholder="New category name" required style="flex:1"><button class="btn primary">Add</button></form>' +
+      '<div class="table-wrap" style="max-width:640px"><table class="list"><thead><tr><th>Name</th><th>Order</th><th></th></tr></thead><tbody>' +
+      cats.map((c) => '<tr><td><input data-name="' + esc(c.id) + '" value="' + esc(c.name) + '"></td><td style="width:90px"><input data-pos="' + esc(c.id) + '" value="' + (c.position || 0) + '" inputmode="numeric"></td><td><div class="row"><button class="btn sm" data-save="' + esc(c.id) + '">Save</button><button class="btn sm danger" data-del="' + esc(c.id) + '">Delete</button></div></td></tr>').join('') +
+      '</tbody></table></div>';
+    $('#add').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await call('saveCategory', { name: e.target.name.value });
+        await refreshBoot();
+        render();
+      } catch (err) {
+        fail(err);
+      }
+    };
+    $$('[data-save]').forEach(
+      (b) =>
+        (b.onclick = async () => {
+          try {
+            await call('saveCategory', { id: b.dataset.save, name: $('[data-name="' + b.dataset.save + '"]').value, position: $('[data-pos="' + b.dataset.save + '"]').value });
+            await refreshBoot();
+            toast('Saved');
+            render();
+          } catch (e) {
+            fail(e);
+          }
+        }),
+    );
+    $$('[data-del]').forEach(
+      (b) =>
+        (b.onclick = async () => {
+          if (!confirm('Delete this category? Existing tickets keep working but lose the label.')) return;
+          await call('deleteCategory', { id: b.dataset.del }).catch(fail);
+          await refreshBoot();
+          render();
+        }),
+    );
+  };
+
+  PAGES['admin-canned'] = async (main, r, current) => {
+    const list = await call('canned');
+    if (!current()) return;
+    main.innerHTML =
+      '<div class="topline"><h1>Canned responses</h1><button class="btn primary" id="add">+ New response</button></div><p class="muted">Insert these from the reply box on a ticket. <span class="kw">{{name}}</span> becomes the requester’s first name.</p>' +
+      (list.length ? '<div class="stack">' + list.map((c) => '<div class="card"><div class="topline" style="margin-bottom:6px"><h3 style="margin:0">' + esc(c.title) + '</h3><button class="btn sm" data-edit="' + esc(c.id) + '">Edit</button></div><div class="msg-body muted">' + esc(c.body) + '</div></div>').join('') + '</div>' : '<div class="empty">No canned responses yet.</div>');
+    const form = (c) => {
+      c = c || { title: '', body: '' };
+      modal(
+        c.id ? 'Edit response' : 'New response',
+        '<label class="field">Title<input name="title" required value="' + esc(c.title) + '"></label><label class="field">Text<textarea name="body" rows="8" required>' + esc(c.body) + '</textarea></label>' + (c.id ? '<div><button type="button" class="btn sm danger" id="del-c">Delete</button></div>' : ''),
+        async (f) => {
+          await call('saveCanned', { id: c.id, title: f.title.value, body: f.body.value });
+          await refreshBoot();
+          render();
+        },
+      );
+      if ($('#del-c'))
+        $('#del-c').onclick = async () => {
+          if (!confirm('Delete this response?')) return;
+          await call('deleteCanned', { id: c.id }).catch(fail);
+          $('#modal-root').innerHTML = '';
+          await refreshBoot();
+          render();
+        };
+    };
+    $('#add').onclick = () => form(null);
+    $$('[data-edit]').forEach((b) => (b.onclick = () => form(list.find((c) => c.id === b.dataset.edit))));
+  };
+
+  PAGES['admin-settings'] = async (main, r, current) => {
+    const s = await call('getSettings');
+    if (!current()) return;
+    const B = S.boot;
+    const sla = B.priorities
+      .slice()
+      .reverse()
+      .map((p) => '<tr><td>' + prio(p) + '</td><td><input name="sla-' + p + '-first" inputmode="decimal" value="' + s.sla[p].firstResponseHours + '"></td><td><input name="sla-' + p + '-res" inputmode="decimal" value="' + s.sla[p].resolutionHours + '"></td></tr>')
+      .join('');
+    main.innerHTML =
+      '<h1>Settings</h1><form id="settings" class="stack" style="max-width:760px">' +
+      '<div class="card stack"><h2>General</h2><div class="grid2"><label class="field">Help desk name<input name="helpdeskName" value="' + esc(s.helpdeskName) + '"></label><label class="field">Email “from” name<input name="mailFromName" value="' + esc(s.mailFromName) + '"></label></div>' +
+      '<label class="field">Mailbox<input value="' + esc(s.mailbox) + '" disabled></label><div class="hint">Tickets are read from and replies are sent from the Google account that owns this script.</div>' +
+      '<label class="field">Link used in emails<input name="webAppUrl" value="' + esc(s.webAppUrl) + '" placeholder="' + esc(s.deploymentUrl) + '"></label><div class="hint">Leave blank to use this deployment’s URL. Set it if you put the help desk behind a nicer address (e.g. a Google Sites page or a redirect from helpdesk.beth-tikvah.org).</div>' +
+      '<label class="field">Default team (when no rule assigns one)<select name="defaultTeamId">' + opts(B.teams.map((t) => ({ value: t.id, label: t.name })), s.defaultTeamId, 'None') + '</select></label></div>' +
+      '<div class="card stack"><h2>Email</h2><label class="field">Only accept new email tickets from these domains (blank = anyone)<input name="allowedDomains" value="' + esc(s.allowedDomains.join(', ')) + '" placeholder="beth-tikvah.org"></label>' +
+      '<label class="check"><input type="checkbox" name="sendAcknowledgement"' + (s.sendAcknowledgement ? ' checked' : '') + '> Send an acknowledgement email when a ticket is created</label>' +
+      '<label class="check"><input type="checkbox" name="reopenOnReply"' + (s.reopenOnReply ? ' checked' : '') + '> Reopen resolved tickets when the requester replies</label>' +
+      '<label class="check"><input type="checkbox" name="notifyAgentsOnNew"' + (s.notifyAgentsOnNew ? ' checked' : '') + '> Email agents about new unassigned tickets</label>' +
+      '<label class="check"><input type="checkbox" name="archiveProcessedMail"' + (s.archiveProcessedMail ? ' checked' : '') + '> Archive processed mail out of the inbox (it stays under the “' + esc(s.processedLabel) + '” label)</label>' +
+      '<label class="field">Auto-close resolved tickets after (days, 0 = never)<input name="autoCloseDays" inputmode="numeric" value="' + s.autoCloseDays + '" style="max-width:120px"></label>' +
+      '<label class="field">Always-admin emails<input name="bootstrapAdmins" value="' + esc(s.bootstrapAdmins.join(', ')) + '"></label></div>' +
+      '<div class="card"><h2>SLA targets (hours)</h2><table class="list"><thead><tr><th>Priority</th><th>First response</th><th>Resolution</th></tr></thead><tbody>' + sla + '</tbody></table><div class="hint" style="margin-top:6px">Calendar hours. 0 = no target. Overdue tickets are flagged and the assignee (or team) gets one reminder email.</div></div>' +
+      '<div><button class="btn primary" type="submit">Save settings</button></div></form>';
+    $('#settings').onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const patch = {
+        helpdeskName: f.helpdeskName.value,
+        mailFromName: f.mailFromName.value,
+        webAppUrl: f.webAppUrl.value.trim(),
+        defaultTeamId: f.defaultTeamId.value,
+        allowedDomains: f.allowedDomains.value,
+        sendAcknowledgement: f.sendAcknowledgement.checked,
+        reopenOnReply: f.reopenOnReply.checked,
+        notifyAgentsOnNew: f.notifyAgentsOnNew.checked,
+        archiveProcessedMail: f.archiveProcessedMail.checked,
+        autoCloseDays: f.autoCloseDays.value,
+        bootstrapAdmins: f.bootstrapAdmins.value,
+        sla: {},
+      };
+      for (const p of B.priorities) patch.sla[p] = { firstResponseHours: f['sla-' + p + '-first'].value, resolutionHours: f['sla-' + p + '-res'].value };
+      const done = busy($('button[type=submit]', f));
+      try {
+        await call('saveSettings', patch);
+        await refreshBoot();
+        toast('Settings saved');
+        render();
+      } catch (err) {
+        fail(err);
+        done();
+      }
+    };
+  };
+
+  PAGES['admin-mail'] = async (main, r, current) => {
+    const rows = await call('mailLog', { status: r.status || '' });
+    if (!current()) return;
+    main.innerHTML =
+      '<div class="topline"><h1>Mail log</h1><div class="row"><select id="st" style="width:auto">' + opts(['created', 'appended', 'skipped', 'duplicate', 'error'].map((x) => ({ value: x, label: label(x) })), r.status, 'All') + '</select><button class="btn primary" id="check">Check mail now</button></div></div>' +
+      '<p class="muted">The inbox is checked every minute. Each processed message gets the processed label in Gmail; failures also get a “Failed” label.</p>' +
+      (rows.length
+        ? '<div class="table-wrap"><table class="list"><thead><tr><th>When</th><th>From</th><th>Subject</th><th>Result</th><th>Ticket</th><th>Note</th></tr></thead><tbody>' +
+          rows.map((x) => '<tr><td class="muted" title="' + esc(when(x.at)) + '">' + esc(ago(x.at)) + '</td><td>' + esc(x.from) + '</td><td>' + esc(x.subject) + '</td><td>' + badge(x.status.toUpperCase()) + '</td><td>' + (x.ticketId ? link('ticket', { id: Number(x.ticketId) }, '#' + esc(x.ticketId)) : '') + '</td><td class="small muted">' + esc(x.note) + '</td></tr>').join('') +
+          '</tbody></table></div>'
+        : '<div class="empty">No mail processed yet.</div>');
+    $('#st').onchange = (e) => go('admin-mail', { status: e.target.value });
+    $('#check').onclick = async (e) => {
+      const done = busy(e.target, 'Checking…');
+      try {
+        const out = await call('checkMailNow');
+        toast(out.skipped && typeof out.skipped === 'string' ? 'A check is already running' : out.processed + ' messages processed (' + out.created + ' new, ' + out.appended + ' replies)');
+        render();
+      } catch (err) {
+        fail(err);
+        done();
+      }
+    };
+  };
+
+  // ---------- boot ----------
+  async function refreshBoot() {
+    S.boot = await call('bootstrap');
+  }
+
+  async function start() {
+    try {
+      await refreshBoot();
+    } catch (e) {
+      $('#app').innerHTML = '<div class="main"><div class="card" style="max-width:520px;margin:10vh auto"><h2>Can’t open the help desk</h2><p class="error">' + esc(e.message) + '</p></div></div>';
+      return;
+    }
+    const fromParams = (p) => {
+      const r = Object.assign({}, p || {});
+      if (!r.page) r.page = r.ticket ? 'ticket' : 'home';
+      if (r.page === 'ticket') r.id = Number(r.id || r.ticket);
+      delete r.ticket;
+      return r;
+    };
+    S.route = fromParams(window.HD_INITIAL);
+    try {
+      google.script.history.setChangeHandler((e) => {
+        S.route = e.state && e.state.page ? e.state : fromParams((e.location && e.location.parameter) || {});
+        render();
+      });
+    } catch (e) {
+      /* not running inside Apps Script */
+    }
+    render();
+  }
+  start();
+})();
+</script>

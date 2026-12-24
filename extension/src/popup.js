@@ -1,5 +1,5 @@
-import { api, getAccessToken, signIn, signOut } from './auth.js';
-import { getConfig } from './config.js';
+import { api, forget, session, SignedOutError } from './api.js';
+import { getConfig, ticketUrl } from './config.js';
 
 const $ = (s) => document.querySelector(s);
 const show = (id) => ['#view-config', '#view-signin', '#view-main'].forEach((v) => $(v).classList.toggle('hidden', v !== id));
@@ -8,7 +8,8 @@ const ago = (iso) => {
   const s = (Date.now() - new Date(iso).getTime()) / 1000;
   return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
 };
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const openTicket = async (id) => chrome.tabs.create({ url: await ticketUrl(id) });
 
 let cfg;
 let tab;
@@ -16,41 +17,37 @@ let tab;
 async function init() {
   cfg = await getConfig();
   [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  $('#open-web').onclick = () => cfg.apiUrl && chrome.tabs.create({ url: cfg.apiUrl });
+  $('#open-web').onclick = () => cfg.webAppUrl && chrome.tabs.create({ url: cfg.webAppUrl });
   $('#open-options').onclick = () => chrome.runtime.openOptionsPage();
   if (!cfg.complete) return show('#view-config');
-  if (!(await getAccessToken({ allowSilentFlow: false }))) return show('#view-signin');
-  await main();
+  await connect(false);
 }
 
-$('#sign-in').onclick = async () => {
+async function connect(refresh) {
   $('#signin-error').classList.add('hidden');
   try {
-    await signIn({ interactive: true });
-    await main();
+    const me = await session({ refresh });
+    await main(me);
   } catch (e) {
-    $('#signin-error').textContent = e.message;
-    $('#signin-error').classList.remove('hidden');
+    show('#view-signin');
+    if (!(e instanceof SignedOutError) || refresh) {
+      $('#signin-error').textContent = e.message;
+      $('#signin-error').classList.remove('hidden');
+    }
   }
-};
-$('#sign-out').onclick = async () => {
-  await signOut();
-  chrome.action.setBadgeText({ text: '' });
-  $('#sign-out').classList.add('hidden');
-  show('#view-signin');
+}
+
+$('#sign-in').onclick = () => chrome.tabs.create({ url: cfg.webAppUrl });
+$('#retry').onclick = async () => {
+  await forget();
+  connect(true);
 };
 
-async function main() {
+async function main(me) {
   show('#view-main');
-  $('#sign-out').classList.remove('hidden');
-  let me;
-  try {
-    me = await api('/me');
-  } catch (e) {
-    if (e.status === 401) return show('#view-signin');
-    throw e;
-  }
   $('#hd-name').textContent = me.helpdeskName || 'Help Desk';
+  $('#who').textContent = me.email;
+  $('#who').classList.remove('hidden');
   if (me.isAgent) $('#tab-assigned').classList.remove('hidden');
 
   const pageUrl = tab?.url && /^https?:/.test(tab.url) ? tab.url : '';
@@ -65,9 +62,11 @@ async function main() {
     await chrome.storage.local.remove('draft');
   }
 
-  api('/categories').then((cats) => {
-    for (const c of cats) $('[name=categoryId]').insertAdjacentHTML('beforeend', `<option value="${esc(c.id)}">${esc(c.name)}</option>`);
-  });
+  api('categories')
+    .then((cats) => {
+      for (const c of cats) $('[name=categoryId]').insertAdjacentHTML('beforeend', `<option value="${esc(c.id)}">${esc(c.name)}</option>`);
+    })
+    .catch(() => {});
 
   document.querySelectorAll('.tabs button').forEach((b) => {
     b.onclick = () => {
@@ -82,19 +81,21 @@ async function main() {
 
 async function refreshUnread() {
   try {
-    const { items } = await api('/tickets?view=requested&pageSize=50');
+    const { items } = await api('listTickets', { view: 'requested', pageSize: 50 });
     const { seen = {} } = await chrome.storage.local.get('seen');
     const n = items.filter((t) => seen[t.id] && new Date(t.updatedAt).getTime() > seen[t.id]).length;
     $('#unread').textContent = n;
     $('#unread').classList.toggle('hidden', !n);
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 }
 
 async function loadList(sel, view) {
   const el = $(sel);
   el.innerHTML = '<div class="empty">Loading…</div>';
   try {
-    const { items } = await api(`/tickets?view=${view}&pageSize=30${view === 'requested' ? '' : ''}`);
+    const { items } = await api('listTickets', { view, pageSize: 30 });
     const { seen = {} } = await chrome.storage.local.get('seen');
     if (!items.length) {
       el.innerHTML = `<div class="empty">${view === 'mine' ? 'Nothing assigned to you.' : 'You have no tickets yet.'}</div>`;
@@ -104,8 +105,8 @@ async function loadList(sel, view) {
       .map((t) => {
         const unread = view === 'requested' && seen[t.id] && new Date(t.updatedAt).getTime() > seen[t.id];
         return `<button class="item ${unread ? 'unread' : ''}" data-id="${t.id}" data-updated="${esc(t.updatedAt)}">
-          <div class="top"><span class="subj">${esc(t.subject)}</span><span class="badge ${t.status}">${label(t.status)}</span></div>
-          <div class="meta">#${t.id} · updated ${ago(t.updatedAt)}${t.assignee ? ` · ${esc(t.assignee.name)}` : ''}</div>
+          <div class="top"><span class="subj">${esc(t.subject)}</span><span class="badge ${esc(t.status)}">${esc(label(t.status))}</span></div>
+          <div class="meta">#${t.id} · updated ${ago(t.updatedAt)}${t.assigneeName ? ` · ${esc(t.assigneeName)}` : ''}</div>
         </button>`;
       })
       .join('');
@@ -115,7 +116,7 @@ async function loadList(sel, view) {
         seen[b.dataset.id] = new Date(b.dataset.updated).getTime();
         await chrome.storage.local.set({ seen });
         chrome.runtime.sendMessage('poll');
-        chrome.tabs.create({ url: `${cfg.apiUrl}/tickets/${b.dataset.id}` });
+        openTicket(b.dataset.id);
       };
     });
   } catch (e) {
@@ -136,7 +137,8 @@ $('#new-form').onsubmit = async (ev) => {
       subject: f.get('subject'),
       description: f.get('description'),
       priority: f.get('priority'),
-      categoryId: f.get('categoryId') || undefined,
+      categoryId: f.get('categoryId') || '',
+      channel: 'EXTENSION',
     };
     if (f.get('includeUrl') && tab?.url && /^https?:/.test(tab.url)) body.sourceUrl = tab.url;
     if (f.get('screenshot')) {
@@ -146,15 +148,16 @@ $('#new-form').onsubmit = async (ev) => {
         /* some pages (chrome://, Web Store) cannot be captured */
       }
     }
-    const t = await api('/tickets', { json: body });
+    const t = await api('createTicket', body);
     ev.target.reset();
     $('#new-ok').innerHTML = `Ticket <a href="#" id="new-link">#${t.id}</a> created. We'll email you updates.`;
     $('#new-ok').classList.remove('hidden');
-    $('#new-link').onclick = () => chrome.tabs.create({ url: `${cfg.apiUrl}/tickets/${t.id}` });
+    $('#new-link').onclick = () => openTicket(t.id);
     const { seen = {} } = await chrome.storage.local.get('seen');
     seen[t.id] = Date.now();
     await chrome.storage.local.set({ seen });
   } catch (e) {
+    if (e instanceof SignedOutError) return show('#view-signin');
     $('#new-error').textContent = e.message;
     $('#new-error').classList.remove('hidden');
   } finally {
