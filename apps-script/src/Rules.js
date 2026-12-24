@@ -47,8 +47,15 @@ const Rules = {
       .filter(Boolean);
   },
 
-  evaluate(rule, subject, description) {
+  /** Is this rule limited to certain requesters, and is `requester` one of them? */
+  requesterAllowed(rule, requester) {
+    const list = (rule.requesterEmails || []).map((e) => String(e).trim().toLowerCase()).filter(Boolean);
+    return !list.length || list.indexOf(String(requester || '').trim().toLowerCase()) >= 0;
+  },
+
+  evaluate(rule, subject, description, requester) {
     if (!rule.enabled) return { matched: false, hits: [] };
+    if (!Rules.requesterAllowed(rule, requester)) return { matched: false, hits: [] };
     const text =
       rule.matchField === 'SUBJECT' ? subject : rule.matchField === 'DESCRIPTION' ? description : subject + '\n' + description;
     for (const ex of rule.excludeKeywords || []) {
@@ -56,7 +63,8 @@ const Rules = {
       if (r && r.test(text)) return { matched: false, hits: [] };
     }
     const keywords = (rule.keywords || []).map((k) => String(k).trim()).filter(Boolean);
-    if (!keywords.length) return { matched: false, hits: [] };
+    // A rule with a requester list and no keywords applies to everything those people send.
+    if (!keywords.length) return (rule.requesterEmails || []).length ? { matched: true, hits: ['requester ' + requester] } : { matched: false, hits: [] };
     const hits = keywords.filter((kw) => {
       const r = Rules.keywordToRegex(kw, rule.wholeWord);
       return !!(r && r.test(text));
@@ -67,13 +75,14 @@ const Rules = {
 
   /**
    * Run rules in order. The first matching rule to set a field wins; tags from all matching
-   * rules are combined; a rule with stopProcessing ends evaluation.
+   * rules are combined; a rule with stopProcessing ends evaluation. The first matching rule with
+   * custom SLA hours sets the ticket's SLA (blank hours fall back to the priority's target).
    */
-  run(rules, subject, description) {
+  run(rules, subject, description, requester) {
     const out = { tags: [], matchedRules: [] };
     const ordered = rules.slice().sort((a, b) => (a.position || 0) - (b.position || 0));
     for (const rule of ordered) {
-      const res = Rules.evaluate(rule, subject || '', description || '');
+      const res = Rules.evaluate(rule, subject || '', description || '', requester);
       if (!res.matched) continue;
       out.matchedRules.push({ id: rule.id, name: rule.name, hits: res.hits });
       if (!out.teamId && !out.agentEmail) {
@@ -82,10 +91,19 @@ const Rules = {
       }
       if (!out.priority && rule.setPriority) out.priority = rule.setPriority;
       if (!out.categoryId && rule.setCategoryId) out.categoryId = rule.setCategoryId;
+      if (!out.sla && (Rules.hours(rule.slaFirstResponseHours) != null || Rules.hours(rule.slaResolutionHours) != null))
+        out.sla = { firstResponseHours: Rules.hours(rule.slaFirstResponseHours), resolutionHours: Rules.hours(rule.slaResolutionHours), rule: rule.name };
       for (const t of rule.addTags || []) if (out.tags.indexOf(t) < 0) out.tags.push(t);
       if (rule.stopProcessing) break;
     }
     return out;
+  },
+
+  /** A non-negative number of hours, or null when blank. */
+  hours(v) {
+    if (v === '' || v == null) return null;
+    const n = Number(v);
+    return isFinite(n) && n >= 0 ? n : null;
   },
 
   /** Choose an agent from a team. `candidates` ({email, openTickets}) must be in a stable order. */

@@ -152,3 +152,16 @@ test('Gmail data may arrive as a byte array instead of base64url', () => {
   assert.equal(Mail.decodeBody('', 'UTF-8'), '');
   assert.deepEqual([...Mail.bytesOf([1, -2])], [1, -2]);
 });
+
+test('rules limited to requesters', () => {
+  const r = rule({ name: 'vip', requesterEmails: ['Rabbi@x.org'], keywords: [] });
+  assert.equal(Rules.evaluate(r, 'anything', '', 'rabbi@x.org').matched, true);
+  assert.equal(Rules.evaluate(r, 'anything', '', 'other@x.org').matched, false);
+  const both = rule({ name: 'vip-print', requesterEmails: ['rabbi@x.org'], keywords: ['printer'] });
+  assert.equal(Rules.evaluate(both, 'printer', '', 'rabbi@x.org').matched, true);
+  assert.equal(Rules.evaluate(both, 'email', '', 'rabbi@x.org').matched, false);
+  const out = Rules.run([rule({ name: 'a', requesterEmails: ['rabbi@x.org'], slaFirstResponseHours: 1, slaResolutionHours: null }), rule({ name: 'b', keywords: ['x'], slaFirstResponseHours: 5 })], 'x', '', 'rabbi@x.org');
+  assert.equal(out.sla.firstResponseHours, 1);
+  assert.equal(out.sla.resolutionHours, null);
+  assert.equal(out.sla.rule, 'a');
+});

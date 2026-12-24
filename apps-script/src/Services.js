@@ -127,9 +127,9 @@ const Assignment = {
   },
 
   /** Evaluate rules against a new ticket and resolve team / agent. */
-  decide(subject, description) {
+  decide(subject, description, requester) {
     const rules = Db.table('Rules').filter((r) => r.enabled);
-    const out = Rules.run(rules, subject, description);
+    const out = Rules.run(rules, subject, description, requester);
     if (!out.teamId && !out.agentEmail && Settings.get().defaultTeamId) out.teamId = Settings.get().defaultTeamId;
     if (out.agentEmail) {
       if (Assignment.isAssignable(out.agentEmail)) out.assigneeEmail = Users.normalize(out.agentEmail);
@@ -184,10 +184,12 @@ const Tickets = {
     const settings = Settings.get();
     const requester = Users.findOrCreate(input.requester.email, input.requester.name);
     const explicit = !!(input.assigneeEmail || input.teamId);
-    const decision = explicit ? null : Assignment.decide(input.subject, input.description);
+    const decision = explicit ? null : Assignment.decide(input.subject, input.description, requester.email);
     const priority = (decision && decision.priority) || input.priority || 'NORMAL';
     const now = Db.now();
-    const due = Settings.slaDue(priority, now);
+    // Custom SLAs for defined requesters apply even when an agent assigns the ticket by hand.
+    const slaOverride = decision ? decision.sla || null : Rules.run(Db.table('Rules').filter((r) => r.enabled), input.subject, input.description, requester.email).sla || null;
+    const due = Settings.slaDue(priority, now, slaOverride);
     const assignee = input.assigneeEmail || (decision && decision.assigneeEmail) || '';
     const tags = [];
     for (const t of (input.tags || []).concat(decision ? decision.tags : [])) if (t && tags.indexOf(t) < 0) tags.push(t);
@@ -221,6 +223,7 @@ const Tickets = {
       gmailThreadId: input.gmailThreadId || '',
       refs: input.emailMessageId ? [input.emailMessageId] : [],
       lastReplyBy: 'REQUESTER',
+      slaOverride,
     });
     Db.table('Messages').insert({
       id: Db.newId(),
@@ -238,6 +241,7 @@ const Tickets = {
     Tickets.logEvent(id, input.actor || requester.email, 'created', { channel: ticket.channel });
     if (decision && (decision.matchedRules.length || ticket.assigneeEmail || ticket.teamId))
       Tickets.logEvent(id, '', 'auto_assigned', { rules: decision.matchedRules, teamId: ticket.teamId, assignee: ticket.assigneeEmail });
+    if (slaOverride) Tickets.logEvent(id, '', 'custom_sla', slaOverride);
 
     if (settings.sendAcknowledgement) Notify.safe(() => Notify.requesterCreated(ticket));
     Notify.safe(() => Notify.agents(ticket, ticket.assigneeEmail ? 'assigned' : 'new', ticket.description, input.actor));
@@ -319,7 +323,7 @@ const Tickets = {
       }
     }
     if (data.priority && data.priority !== before.priority) {
-      const due = Settings.slaDue(data.priority, before.createdAt);
+      const due = Settings.slaDue(data.priority, before.createdAt, before.slaOverride);
       data.resolutionDue = due.resolutionDue;
       if (!before.firstResponseAt) data.firstResponseDue = due.firstResponseDue;
       data.slaNotified = false;

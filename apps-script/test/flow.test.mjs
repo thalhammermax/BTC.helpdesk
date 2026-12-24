@@ -283,3 +283,63 @@ test('a failing message is labelled Failed, logged, and does not block the rest'
   hd.props.set('inboxRunUntil', String(Date.now() + 60000));
   assert.match(hd.ctx.processInbox().skipped, /in progress/);
 });
+
+test('requester-list rules give defined people a custom SLA', () => {
+  const hd = fresh();
+  hd.as(ADMIN);
+  assert.throws(() => hd.api('saveRule', { name: 'x', requesterEmails: 'not-an-email' }), /valid email/);
+  assert.throws(() => hd.api('saveRule', { name: 'x' }), /keyword or requester/);
+  assert.throws(() => hd.api('saveRule', { name: 'x', requesterEmails: BOB, slaFirstResponseHours: 'soon' }), /number of hours/);
+  const rules = hd.api('saveRule', { name: 'Clergy & leadership', requesterEmails: 'Bob@beth-tikvah.org\nrabbi@beth-tikvah.org', slaFirstResponseHours: '0.5', slaResolutionHours: '', addTags: 'vip' });
+  const vip = rules.find((r) => r.name === 'Clergy & leadership');
+  assert.deepEqual([...vip.requesterEmails], [BOB, 'rabbi@beth-tikvah.org']);
+  assert.equal(vip.slaFirstResponseHours, 0.5);
+  assert.equal(vip.slaResolutionHours, null);
+  hd.api('reorderRules', { ids: [vip.id, ...rules.filter((r) => r.id !== vip.id).map((r) => r.id)] });
+
+  // dry run
+  const dry = hd.api('testRules', { subject: 'hello', requesterEmail: BOB });
+  assert.equal(dry.sla.firstResponseHours, 0.5);
+  assert.equal(hd.api('testRules', { subject: 'hello', requesterEmail: ANA }).sla, null);
+
+  // Bob emails: 30 minute first response, resolution from the priority (NORMAL = 72h), still routed by keyword rules
+  hd.gmail.deliver({ from: 'Bob <bob@beth-tikvah.org>', subject: 'Printer is offline', text: 'help' });
+  hd.ctx.processInbox();
+  hd.as(AGENT1);
+  const t = hd.api('getTicket', { id: 1 }).ticket;
+  const mins = (iso) => Math.round((new Date(iso) - new Date(t.createdAt)) / 60000);
+  assert.equal(mins(t.firstResponseDue), 30);
+  assert.equal(mins(t.resolutionDue), 72 * 60);
+  assert.equal(t.slaOverride.rule, 'Clergy & leadership');
+  assert.deepEqual([...t.tags], ['vip']);
+  assert.equal(t.categoryName, 'Printing', 'keyword rules still apply');
+
+  // changing priority keeps the custom first-response target
+  const t2 = hd.api('updateTicket', { id: 1, patch: { priority: 'URGENT' } }).ticket;
+  assert.equal(mins(t2.firstResponseDue), 30);
+  assert.equal(mins(t2.resolutionDue), 4 * 60);
+
+  // Ana (not on the list) gets the normal targets
+  hd.as(ANA);
+  const a = hd.api('createTicket', { subject: 'Mouse', description: 'broken' });
+  assert.equal(a.slaOverride, null);
+  assert.equal(Math.round((new Date(a.firstResponseDue) - new Date(a.createdAt)) / 60000), 8 * 60);
+
+  // custom SLA applies even when an agent creates the ticket with an explicit assignee
+  hd.as(AGENT1);
+  const b = hd.api('createTicket', { subject: 'Projector', description: 'x', requesterEmail: 'rabbi@beth-tikvah.org', assigneeEmail: AGENT2 });
+  assert.equal(b.assigneeEmail, AGENT2);
+  assert.equal(b.slaOverride.firstResponseHours, 0.5);
+});
+
+test('new columns are added to an existing spreadsheet automatically', () => {
+  const hd = fresh();
+  const sheet = hd.spreadsheet().getSheetByName('Rules');
+  const header = sheet.data[0];
+  const idx = header.indexOf('requesterEmails');
+  for (const row of sheet.data) row.splice(idx); // simulate a sheet from the previous version
+  hd.as(ADMIN);
+  hd.api('saveRule', { name: 'VIP', requesterEmails: BOB, slaFirstResponseHours: 1 });
+  assert.ok(sheet.data[0].includes('slaResolutionHours'));
+  assert.equal(hd.api('listRules').find((r) => r.name === 'VIP').slaFirstResponseHours, 1);
+});

@@ -1,4 +1,4 @@
-# Beth Tikvah IT Help Desk on Google Apps Script
+# Beth Tikvah Congregation Technology Help Desk on Google Apps Script
 
 The whole help desk runs inside your Google Workspace. There are no servers to manage and nothing to pay for.
 
@@ -21,7 +21,8 @@ The whole help desk runs inside your Google Workspace. There are no servers to m
 - **Keyword auto-assignment.**
   - Rules run in order and can match the subject, the description or both.
   - Keyword types: whole words, `print*` wildcards, phrases and `/regex/`, plus "unless it contains" exclusions.
-  - A matching rule can set the team, agent, priority, category and tags.
+  - A rule can also be limited to a defined list of requesters (e.g. clergy and office leadership). It can match everything they send, or only certain keywords.
+  - A matching rule can set the team, agent, priority, category, tags and **custom SLA hours** that override the priority's targets.
   - Teams hand out tickets **round robin** or to the **least loaded** agent, and skip agents marked away.
   - A **live rule tester** shows which rules a sample subject would match.
 - **Tickets.**
@@ -29,7 +30,8 @@ The whole help desk runs inside your Google Workspace. There are no servers to m
   - Agents send public replies, which are emailed out, and **internal notes**.
   - Also: canned responses, attachments in both directions, merging, bulk edits and an activity history.
 - **SLA.**
-  - First-response and resolution targets per priority.
+  - First-response and resolution targets per priority (Settings).
+  - Custom targets for specific people through a rule's requester list (Assignment rules).
   - Overdue tickets are flagged and get one reminder email.
 - **Automation.** An acknowledgement email goes out with the ticket number. Resolved tickets reopen when the requester replies and close automatically after N days.
 - **Portal.** Staff see their own tickets, open new ones and reply.
@@ -106,7 +108,7 @@ The extension lets staff open a ticket from any page, attach the page URL and a 
 
 1. Package it from the repository root:
    ```bash
-   npm run package:extension          # creates extension/dist/helpdesk-extension-2.0.0.zip
+   npm run package:extension          # creates extension/dist/helpdesk-extension-2.1.0.zip
    ```
 2. Publish it privately:
    - Go to the Chrome Web Store developer dashboard at https://chrome.google.com/webstore/devconsole. A one-time $5 registration applies.

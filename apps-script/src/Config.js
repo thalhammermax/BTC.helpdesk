@@ -11,8 +11,8 @@ const HD = {
 const Settings = {
   defaults() {
     return {
-      helpdeskName: 'Beth Tikvah IT Help Desk',
-      mailFromName: 'Beth Tikvah IT Help Desk',
+      helpdeskName: 'Beth Tikvah Congregation Technology Help Desk',
+      mailFromName: 'Beth Tikvah Congregation Technology Help Desk',
       // Leave blank to use this deployment's URL. Used for links in emails.
       webAppUrl: '',
       // Domains staff can sign in from / that count as "internal"
@@ -80,12 +80,16 @@ const Settings = {
     return Settings.appUrl() + '?ticket=' + id;
   },
 
-  slaDue(priority, fromDate) {
+  /** Due dates from the priority's targets, or from a rule's custom SLA (override) where it sets hours. */
+  slaDue(priority, fromDate, override) {
     const t = Settings.get().sla[priority] || Settings.get().sla.NORMAL;
+    const o = override || {};
+    const first = o.firstResponseHours != null ? o.firstResponseHours : t.firstResponseHours;
+    const res = o.resolutionHours != null ? o.resolutionHours : t.resolutionHours;
     const from = fromDate ? new Date(fromDate).getTime() : Date.now();
     return {
-      firstResponseDue: t.firstResponseHours ? new Date(from + t.firstResponseHours * 3600000).toISOString() : '',
-      resolutionDue: t.resolutionHours ? new Date(from + t.resolutionHours * 3600000).toISOString() : '',
+      firstResponseDue: first ? new Date(from + first * 3600000).toISOString() : '',
+      resolutionDue: res ? new Date(from + res * 3600000).toISOString() : '',
     };
   },
 };

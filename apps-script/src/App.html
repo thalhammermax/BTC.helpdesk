@@ -23,6 +23,8 @@
   const opts = (items, selected, blank) =>
     (blank != null ? '<option value="">' + esc(blank) + '</option>' : '') +
     items.map((i) => '<option value="' + esc(i.value) + '"' + (String(i.value) === String(selected == null ? '' : selected) ? ' selected' : '') + '>' + esc(i.label) + '</option>').join('');
+  const slaLabel = (o) =>
+    (o.firstResponseHours != null ? o.firstResponseHours + 'h first response' : 'default first response') + ', ' + (o.resolutionHours != null ? o.resolutionHours + 'h resolution' : 'default resolution');
   const size = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 
   function call(method, args) {
@@ -86,7 +88,9 @@
     const form = $('form', root);
     const close = () => (root.innerHTML = '');
     $('[data-close]', root).onclick = close;
-    $('.modal-back', root).onclick = (e) => e.target.classList.contains('modal-back') && close();
+    $('.modal-back', root).addEventListener('click', (e) => {
+      if (e.target.classList.contains('modal-back')) close();
+    });
     form.onsubmit = async (e) => {
       e.preventDefault();
       if (!onSubmit) return close();
@@ -390,6 +394,7 @@
       case 'merged_from': return 'merged in #' + d.ticketId;
       case 'follow_up_of': return 'follow-up of #' + d.ticketId;
       case 'sla_overdue': return 'passed its SLA target';
+      case 'custom_sla': return 'got a custom SLA (' + slaLabel(d) + ') from rule “' + d.rule + '”';
       default: return label(e.type);
     }
   }
@@ -443,6 +448,7 @@
       (t.resolutionDue && staff && !t.resolvedAt ? '<dt>Resolve by</dt><dd class="' + (t.overdue ? 'overdue' : '') + '">' + esc(when(t.resolutionDue)) + '</dd>' : '') +
       (t.resolvedAt ? '<dt>Resolved</dt><dd>' + esc(when(t.resolvedAt)) + '</dd>' : '') +
       (t.categoryName ? '<dt>Category</dt><dd>' + esc(t.categoryName) + '</dd>' : '') +
+      (staff && t.slaOverride ? '<dt>SLA</dt><dd>' + esc(slaLabel(t.slaOverride)) + '<br><span class="muted small">from rule “' + esc(t.slaOverride.rule) + '”</span></dd>' : '') +
       (staff && t.autoRules ? '<dt>Rules</dt><dd>' + esc(t.autoRules) + '</dd>' : '') +
       (t.sourceUrl ? '<dt>Page</dt><dd><a href="' + esc(t.sourceUrl) + '" target="_blank" rel="noopener">' + esc(t.sourceUrl.replace(/^https?:\/\//, '').slice(0, 60)) + '</a></dd>' : '') +
       (t.mergedInto ? '<dt>Merged</dt><dd>' + link('ticket', { id: t.mergedInto }, 'into #' + t.mergedInto) + '</dd>' : '') +
@@ -583,19 +589,22 @@
     const agentName = (e) => (B.agents.find((a) => a.email === e) || {}).name || e;
     const rows = rules
       .map((x, i) => {
-        const actions = [x.assignTeamId ? 'Team: ' + teamName(x.assignTeamId) : '', x.assignAgentEmail ? 'Agent: ' + agentName(x.assignAgentEmail) : '', x.setPriority ? 'Priority: ' + label(x.setPriority) : '', x.setCategoryId ? 'Category: ' + catName(x.setCategoryId) : '', x.addTags.length ? 'Tags: ' + x.addTags.join(', ') : '', x.stopProcessing ? 'Stop' : '']
+        const slaText = x.slaFirstResponseHours != null || x.slaResolutionHours != null ? 'SLA: ' + (x.slaFirstResponseHours != null ? x.slaFirstResponseHours + 'h reply' : 'default reply') + ' / ' + (x.slaResolutionHours != null ? x.slaResolutionHours + 'h resolve' : 'default resolve') : '';
+        const people = x.requesterEmails || [];
+        const actions = [slaText, x.assignTeamId ? 'Team: ' + teamName(x.assignTeamId) : '', x.assignAgentEmail ? 'Agent: ' + agentName(x.assignAgentEmail) : '', x.setPriority ? 'Priority: ' + label(x.setPriority) : '', x.setCategoryId ? 'Category: ' + catName(x.setCategoryId) : '', x.addTags.length ? 'Tags: ' + x.addTags.join(', ') : '', x.stopProcessing ? 'Stop' : '']
           .filter(Boolean)
           .join(' · ');
-        return '<tr class="' + (x.enabled ? '' : 'rule-off') + '"><td class="muted">' + (i + 1) + '</td><td><strong>' + esc(x.name) + '</strong><div class="kw muted">' + esc(label(x.matchMode)) + ' of: ' + esc(x.keywords.join(', ')) +
-          (x.excludeKeywords.length ? ' · not: ' + esc(x.excludeKeywords.join(', ')) : '') + ' <span class="small">(' + esc(label(x.matchField)) + ')</span></div></td><td class="small">' + esc(actions) + '</td><td class="muted">' + (x.hitCount || 0) +
+        return '<tr class="' + (x.enabled ? '' : 'rule-off') + '"><td class="muted">' + (i + 1) + '</td><td><strong>' + esc(x.name) + '</strong>' + (people.length ? '<div class="small">From: ' + esc(people.length > 4 ? people.slice(0, 4).join(', ') + ' +' + (people.length - 4) + ' more' : people.join(', ')) + '</div>' : '') +
+          (x.keywords.length ? '<div class="kw muted">' + esc(label(x.matchMode)) + ' of: ' + esc(x.keywords.join(', ')) + (x.excludeKeywords.length ? ' · not: ' + esc(x.excludeKeywords.join(', ')) : '') + ' <span class="small">(' + esc(label(x.matchField)) + ')</span></div>' : '<div class="kw muted">Any subject</div>') + '</td><td class="small">' + esc(actions) + '</td><td class="muted">' + (x.hitCount || 0) +
           '</td><td><div class="row"><button class="btn sm" data-up="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button class="btn sm" data-down="' + i + '"' + (i === rules.length - 1 ? ' disabled' : '') + '>↓</button><button class="btn sm" data-edit="' + esc(x.id) + '">Edit</button></div></td></tr>';
       })
       .join('');
     main.innerHTML =
       '<div class="topline"><h1>Assignment rules</h1><button class="btn primary" id="add">+ New rule</button></div>' +
       '<p class="muted">Rules run top to bottom on every new ticket (email, web and extension). For each setting, the first matching rule wins; tags from all matching rules are added. ' +
-      'Keywords: <span class="kw">printer</span> whole word · <span class="kw">print*</span> starts with · <span class="kw">out of office</span> phrase · <span class="kw">/vpn|remote/</span> regular expression.</p>' +
-      '<div class="card stack" style="margin-bottom:16px"><h3>Try it</h3><div class="grid2"><input id="t-subj" placeholder="Subject"><input id="t-desc" placeholder="Description"></div><div id="t-out" class="muted small">Type a sample subject to see which rules match.</div></div>' +
+      'Keywords: <span class="kw">printer</span> whole word · <span class="kw">print*</span> starts with · <span class="kw">out of office</span> phrase · <span class="kw">/vpn|remote/</span> regular expression. ' +
+      'A rule can also be limited to a list of requesters and give them their own SLA hours.</p>' +
+      '<div class="card stack" style="margin-bottom:16px"><h3>Try it</h3><input id="t-from" type="email" placeholder="Requester email (optional)"><div class="grid2"><input id="t-subj" placeholder="Subject"><input id="t-desc" placeholder="Description"></div><div id="t-out" class="muted small">Type a sample subject to see which rules match.</div></div>' +
       (rules.length ? '<div class="table-wrap"><table class="list"><thead><tr><th>#</th><th>Rule</th><th>Actions</th><th>Hits</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<div class="empty">No rules yet.</div>');
     const ids = rules.map((x) => x.id);
     const move = async (i, d) => {
@@ -618,12 +627,13 @@
       timer = setTimeout(async () => {
         const subject = $('#t-subj').value;
         const description = $('#t-desc').value;
-        if (!subject && !description) return;
+        const requesterEmail = $('#t-from').value.trim();
+        if (!subject && !description && !requesterEmail) return;
         try {
-          const o = await call('testRules', { subject, description });
+          const o = await call('testRules', { subject, description, requesterEmail });
           $('#t-out').innerHTML = o.matchedRules.length
             ? '<div class="rule-hit">Matches: ' + o.matchedRules.map((m) => '<strong>' + esc(m.name) + '</strong> (' + esc(m.hits.join(', ')) + ')').join(', ') + '<br>→ ' +
-              esc([o.teamName ? 'Team ' + o.teamName : '', o.agent ? 'Agent ' + o.agent : '', o.priority ? 'Priority ' + label(o.priority) : '', o.categoryName ? 'Category ' + o.categoryName : '', o.tags.length ? 'Tags ' + o.tags.join(', ') : ''].filter(Boolean).join(' · ')) + '</div>'
+              esc([o.teamName ? 'Team ' + o.teamName : '', o.agent ? 'Agent ' + o.agent : '', o.priority ? 'Priority ' + label(o.priority) : '', o.categoryName ? 'Category ' + o.categoryName : '', o.tags.length ? 'Tags ' + o.tags.join(', ') : '', o.sla ? 'SLA ' + slaLabel(o.sla) : ''].filter(Boolean).join(' · ')) + '</div>'
             : 'No rule matches.' + (o.teamName ? ' The ticket would go to ' + esc(o.teamName) + '.' : '');
         } catch (e) {
           fail(e);
@@ -631,16 +641,19 @@
       }, 350);
     };
     $('#t-subj').oninput = test;
+    $('#t-from').oninput = test;
     $('#t-desc').oninput = test;
   };
 
   function ruleForm(x) {
     const B = S.boot;
-    x = x || { enabled: true, matchField: 'BOTH', matchMode: 'ANY', keywords: [], excludeKeywords: [], wholeWord: true, addTags: [], stopProcessing: false };
+    x = x || { enabled: true, matchField: 'BOTH', matchMode: 'ANY', keywords: [], excludeKeywords: [], wholeWord: true, addTags: [], stopProcessing: false, requesterEmails: [] };
+    const hrs = (v) => (v == null ? '' : v);
     modal(
       x.id ? 'Edit rule' : 'New rule',
       '<label class="field">Name<input name="name" required value="' + esc(x.name || '') + '" placeholder="e.g. Printers"></label>' +
-        '<label class="field">Keywords (comma or one per line)<textarea name="keywords" rows="3" class="kw">' + esc(x.keywords.join(', ')) + '</textarea></label>' +
+        '<label class="field">Only for these requesters (emails, one per line — leave blank for everyone)<textarea name="requesterEmails" rows="3" placeholder="rabbi@beth-tikvah.org">' + esc((x.requesterEmails || []).join('\n')) + '</textarea></label>' +
+        '<label class="field">Keywords (comma or one per line — leave blank to match everything from the requesters above)<textarea name="keywords" rows="3" class="kw">' + esc(x.keywords.join(', ')) + '</textarea></label>' +
         '<label class="field">Unless it contains (optional)<input name="excludeKeywords" class="kw" value="' + esc(x.excludeKeywords.join(', ')) + '"></label>' +
         '<div class="grid2"><label class="field">Look in<select name="matchField">' + opts([{ value: 'BOTH', label: 'Subject and description' }, { value: 'SUBJECT', label: 'Subject only' }, { value: 'DESCRIPTION', label: 'Description only' }], x.matchField) + '</select></label>' +
         '<label class="field">Match<select name="matchMode">' + opts([{ value: 'ANY', label: 'Any keyword' }, { value: 'ALL', label: 'All keywords' }], x.matchMode) + '</select></label></div>' +
@@ -650,6 +663,9 @@
         '<label class="field">Set priority<select name="setPriority">' + opts(B.priorities.map((p) => ({ value: p, label: label(p) })), x.setPriority, '—') + '</select></label>' +
         '<label class="field">Set category<select name="setCategoryId">' + opts(B.categories.map((c) => ({ value: c.id, label: c.name })), x.setCategoryId, '—') + '</select></label></div>' +
         '<label class="field">Add tags<input name="addTags" value="' + esc(x.addTags.join(', ')) + '"></label>' +
+        '<div class="grid2"><label class="field">Custom SLA: first response (hours)<input name="slaFirstResponseHours" inputmode="decimal" value="' + esc(hrs(x.slaFirstResponseHours)) + '" placeholder="Priority default"></label>' +
+        '<label class="field">Custom SLA: resolution (hours)<input name="slaResolutionHours" inputmode="decimal" value="' + esc(hrs(x.slaResolutionHours)) + '" placeholder="Priority default"></label></div>' +
+        '<div class="hint">Overrides the priority’s SLA targets for matching tickets. Leave blank to use the Settings targets. Decimals work (0.5 = 30 minutes).</div>' +
         '<label class="check"><input type="checkbox" name="stopProcessing"' + (x.stopProcessing ? ' checked' : '') + '> Stop checking later rules when this one matches</label>' +
         '<label class="check"><input type="checkbox" name="enabled"' + (x.enabled ? ' checked' : '') + '> Enabled</label>' +
         (x.id ? '<div><button type="button" class="btn sm danger" id="del-rule">Delete rule</button></div>' : ''),
@@ -667,6 +683,9 @@
           setPriority: f.setPriority.value,
           setCategoryId: f.setCategoryId.value,
           addTags: f.addTags.value,
+          requesterEmails: f.requesterEmails.value,
+          slaFirstResponseHours: f.slaFirstResponseHours.value.trim(),
+          slaResolutionHours: f.slaResolutionHours.value.trim(),
           stopProcessing: f.stopProcessing.checked,
           enabled: f.enabled.checked,
         });

@@ -5,8 +5,8 @@
 const Db = {
   SCHEMA: {
     Tickets: {
-      cols: ['id', 'subject', 'status', 'priority', 'channel', 'requesterEmail', 'requesterName', 'assigneeEmail', 'teamId', 'categoryId', 'tags', 'watchers', 'createdAt', 'updatedAt', 'firstResponseAt', 'firstResponseDue', 'resolutionDue', 'resolvedAt', 'closedAt', 'description', 'sourceUrl', 'autoRules', 'gmailThreadId', 'refs', 'mergedInto', 'slaNotified', 'lastReplyBy'],
-      json: ['tags', 'watchers', 'refs'],
+      cols: ['id', 'subject', 'status', 'priority', 'channel', 'requesterEmail', 'requesterName', 'assigneeEmail', 'teamId', 'categoryId', 'tags', 'watchers', 'createdAt', 'updatedAt', 'firstResponseAt', 'firstResponseDue', 'resolutionDue', 'resolvedAt', 'closedAt', 'description', 'sourceUrl', 'autoRules', 'gmailThreadId', 'refs', 'mergedInto', 'slaNotified', 'lastReplyBy', 'slaOverride'],
+      json: ['tags', 'watchers', 'refs', 'slaOverride'],
       num: ['id', 'mergedInto'],
       bool: ['slaNotified'],
     },
@@ -21,9 +21,9 @@ const Db = {
     Teams: { cols: ['id', 'name', 'strategy', 'members', 'lastAssigned', 'notifyEmail'], json: ['members'], num: [], bool: [] },
     Categories: { cols: ['id', 'name', 'position'], json: [], num: ['position'], bool: [] },
     Rules: {
-      cols: ['id', 'name', 'enabled', 'position', 'matchField', 'matchMode', 'keywords', 'excludeKeywords', 'wholeWord', 'assignTeamId', 'assignAgentEmail', 'setPriority', 'setCategoryId', 'addTags', 'stopProcessing', 'hitCount'],
-      json: ['keywords', 'excludeKeywords', 'addTags'],
-      num: ['position', 'hitCount'],
+      cols: ['id', 'name', 'enabled', 'position', 'matchField', 'matchMode', 'keywords', 'excludeKeywords', 'wholeWord', 'assignTeamId', 'assignAgentEmail', 'setPriority', 'setCategoryId', 'addTags', 'stopProcessing', 'hitCount', 'requesterEmails', 'slaFirstResponseHours', 'slaResolutionHours'],
+      json: ['keywords', 'excludeKeywords', 'addTags', 'requesterEmails'],
+      num: ['position', 'hitCount', 'slaFirstResponseHours', 'slaResolutionHours'],
       bool: ['enabled', 'wholeWord', 'stopProcessing'],
     },
     Canned: { cols: ['id', 'title', 'body', 'createdBy'], json: [], num: [], bool: [] },
@@ -117,7 +117,15 @@ class DbTable {
   header() {
     if (!this._header) {
       const sh = this.sheet();
-      this._header = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+      let h = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+      const missing = this.schema.cols.filter((c) => h.indexOf(c) < 0);
+      if (missing.length) {
+        // columns added by a newer version of the code
+        sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]);
+        sh.getRange(1, h.length + 1, sh.getMaxRows(), missing.length).setNumberFormat('@');
+        h = h.concat(missing);
+      }
+      this._header = h;
     }
     return this._header;
   }
@@ -132,7 +140,7 @@ class DbTable {
       if (v instanceof Date) v = v.toISOString();
       if (this.schema.json.indexOf(c) >= 0) {
         try {
-          v = v === '' || v == null ? (c === 'data' ? {} : []) : JSON.parse(v);
+          v = v === '' || v == null ? (c === 'data' ? {} : c === 'slaOverride' ? null : []) : JSON.parse(v);
         } catch (e) {
           v = [];
         }

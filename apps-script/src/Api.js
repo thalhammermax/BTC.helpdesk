@@ -94,6 +94,7 @@ const Api = {
       resolvedAt: t.resolvedAt,
       closedAt: t.closedAt,
       overdue: Tickets.overdue(t),
+      slaOverride: t.slaOverride,
       mergedInto: t.mergedInto,
       lastReplyBy: t.lastReplyBy,
       autoRules: t.autoRules,
@@ -467,7 +468,15 @@ const Api = {
       const name = String(a.name || '').trim();
       if (!name) throw new Error('Rule name is required.');
       const keywords = Rules.parseList(a.keywords);
-      if (!keywords.length) throw new Error('Add at least one keyword.');
+      const requesterEmails = Rules.parseList(a.requesterEmails).map(Users.normalize);
+      for (const e of requesterEmails) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new Error('Not a valid email address: ' + e);
+      if (!keywords.length && !requesterEmails.length) throw new Error('Add at least one keyword or requester.');
+      const hoursOf = (v, what) => {
+        if (v === '' || v == null) return '';
+        const n = Rules.hours(v);
+        if (n == null) throw new Error(what + ' must be a number of hours (0 or more), or blank.');
+        return n;
+      };
       for (const k of keywords.concat(Rules.parseList(a.excludeKeywords))) {
         if (/^\/.+\/$/.test(k) && !Rules.keywordToRegex(k, false)) throw new Error('Invalid regular expression: ' + k);
       }
@@ -485,6 +494,9 @@ const Api = {
         setCategoryId: a.setCategoryId || '',
         addTags: Rules.parseList(a.addTags),
         stopProcessing: !!a.stopProcessing,
+        requesterEmails,
+        slaFirstResponseHours: hoursOf(a.slaFirstResponseHours, 'First response'),
+        slaResolutionHours: hoursOf(a.slaResolutionHours, 'Resolution'),
       };
       if (a.id) Db.table('Rules').update(a.id, data);
       else {
@@ -509,7 +521,7 @@ const Api = {
     /** Dry run: which rules match this text, and who would get the ticket? Nothing is saved. */
     testRules(user, a) {
       const rules = Db.table('Rules').filter((r) => r.enabled);
-      const out = Rules.run(rules, a.subject || '', a.description || '');
+      const out = Rules.run(rules, a.subject || '', a.description || '', Users.normalize(a.requesterEmail));
       const lk = Api.lookups();
       const team = out.teamId || (!out.agentEmail ? Settings.get().defaultTeamId : '');
       return {
@@ -519,6 +531,7 @@ const Api = {
         priority: out.priority || '',
         categoryName: out.categoryId && lk.categories[out.categoryId] ? lk.categories[out.categoryId].name : '',
         tags: out.tags,
+        sla: out.sla || null,
       };
     },
 

@@ -1,5 +1,5 @@
 /**
- * Beth Tikvah IT Help Desk on Google Apps Script.
+ * Beth Tikvah Congregation Technology Help Desk on Google Apps Script.
  *
  * Deploy as a web app from the help desk account (helpdesk@beth-tikvah.org):
  *   Execute as: Me · Who has access: Anyone within beth-tikvah.org
@@ -90,6 +90,11 @@ function setup() {
   if (!props.getProperty('API_SECRET')) props.setProperty('API_SECRET', Utilities.getUuid() + Utilities.getUuid());
 
   const s = Settings.get();
+  // Earlier versions saved the old name; switch to the current default unless it was customised.
+  const renamed = {};
+  if (s.helpdeskName === 'Beth Tikvah IT Help Desk') renamed.helpdeskName = Settings.defaults().helpdeskName;
+  if (s.mailFromName === 'Beth Tikvah IT Help Desk') renamed.mailFromName = Settings.defaults().mailFromName;
+  if (Object.keys(renamed).length) Settings.save(renamed);
   const admins = s.bootstrapAdmins.slice();
   for (const a of SETUP_ADMINS) if (admins.indexOf(a.toLowerCase()) < 0) admins.push(a.toLowerCase());
   Settings.save({ bootstrapAdmins: admins });

@@ -1,6 +1,6 @@
-# BTC Help Desk
+# Beth Tikvah Congregation Technology Help Desk
 
-The IT help desk for Beth Tikvah Congregation. It runs entirely on **Google Apps Script** inside our Google Workspace:
+The technology help desk for Beth Tikvah Congregation. It runs entirely on **Google Apps Script** inside our Google Workspace:
 
 - **Email is the primary channel.** Mail sent to helpdesk@beth-tikvah.org becomes a ticket, and replies thread back into it.
 - **Keyword auto-assignment.** Rules match words in the subject and/or description and route tickets to a team or agent.
