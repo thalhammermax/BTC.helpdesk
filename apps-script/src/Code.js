@@ -34,7 +34,7 @@ function doGet(e) {
   return tpl
     .evaluate()
     .setTitle(s.helpdeskName)
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
     .setFaviconUrl('https://www.gstatic.com/images/icons/material/system/2x/support_agent_black_48dp.png');
 }
 

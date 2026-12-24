@@ -141,10 +141,16 @@
     const params = a.dataset.params ? JSON.parse(a.dataset.params) : {};
     go(a.dataset.go, params);
   });
-  const link = (page, params, text, cls) =>
-    '<a href="#" class="' + (cls || '') + '" data-go="' + esc(page) + '" data-params="' + esc(JSON.stringify(params || {})) + '">' + text + '</a>';
+  const link = (page, params, text, cls, attrs) =>
+    '<a href="#" class="' + (cls || '') + '" data-go="' + esc(page) + '" data-params="' + esc(JSON.stringify(params || {})) + '"' + (attrs ? ' ' + attrs : '') + '>' + text + '</a>';
 
   // ---------- shell ----------
+  /** "Beth Tikvah Congregation Technology Help Desk" → "Technology Help Desk" for the phone header. */
+  function shortName(name) {
+    const m = /(\S+\s+Help\s*Desk)$/i.exec(name || '');
+    return name && name.length > 24 && m ? m[1] : name;
+  }
+
   function shell() {
     const me = S.boot.me;
     const r = S.route;
@@ -181,7 +187,10 @@
       if (S.boot.me.isOwner) nav += item('admin-system', {}, 'System (owners)', r.page === 'admin-system');
     }
     return (
-      '<div class="shell"><aside class="sidebar"><div class="brand"><div class="brand-mark">✓</div>' + esc(me.helpdeskName) + '</div>' + nav +
+      '<header class="mobilebar"><button class="iconbtn" id="menu-btn" aria-label="Menu" aria-expanded="false">☰</button>' +
+      '<span class="mobilebar-title">' + esc(shortName(me.helpdeskName)) + '</span>' + link('new', {}, '+', 'iconbtn primary', 'aria-label="New ticket"') + '</header>' +
+      '<div class="drawer-back" id="drawer-back"></div>' +
+      '<div class="shell"><aside class="sidebar" id="sidebar"><div class="brand"><div class="brand-mark">✓</div>' + esc(me.helpdeskName) + '</div>' + nav +
       '<div class="spacer"></div><div class="userbox"><div><strong>' + esc(me.name) + '</strong><div class="muted small">' + esc(me.email) + '</div><div class="muted small">' +
       esc(label(me.role)) + '</div></div></div></aside><main class="main" id="main"><div class="loading">Loading…</div></main></div>'
     );
@@ -191,6 +200,14 @@
   async function render() {
     const seq = ++renderSeq;
     $('#app').innerHTML = shell();
+    const setNav = (open) => {
+      document.body.classList.toggle('nav-open', open);
+      $('#menu-btn').setAttribute('aria-expanded', String(open));
+    };
+    setNav(false);
+    $('#menu-btn').onclick = () => setNav(!document.body.classList.contains('nav-open'));
+    $('#drawer-back').onclick = () => setNav(false);
+    window.scrollTo(0, 0);
     const main = $('#main');
     const r = S.route;
     const page = r.page === 'home' ? (isAgent() ? 'dashboard' : 'tickets') : r.page;
@@ -240,15 +257,17 @@
     if (!items.length) return '<div class="empty">' + esc(o.empty || 'No tickets here.') + '</div>';
     const staff = isAgent() && !o.requesterView;
     const sortTh = (key, text) => (o.sortable ? '<th class="sortable" data-sort="' + key + '">' + esc(text) + (o.sort === key ? (o.dir === 'asc' ? ' ▲' : ' ▼') : '') + '</th>' : '<th>' + esc(text) + '</th>');
-    let h = '<div class="table-wrap"><table class="list"><thead><tr>' + (o.select ? '<th class="sel-col"><input type="checkbox" id="sel-all"></th>' : '') + sortTh('id', '#') + sortTh('subject', 'Subject');
+    let h = '<div class="table-wrap"><table class="list tickets"><thead><tr>' + (o.select ? '<th class="sel-col"><input type="checkbox" id="sel-all"></th>' : '') + sortTh('id', '#') + sortTh('subject', 'Subject');
     h += staff ? '<th>Requester</th>' + sortTh('status', 'Status') + sortTh('priority', 'Priority') + '<th>Assignee</th>' + (o.compact ? '' : '<th>Team</th>') : sortTh('status', 'Status');
     h += sortTh('updatedAt', 'Updated') + '</tr></thead><tbody>';
     for (const t of items) {
-      h += '<tr class="clickable" data-open="' + t.id + '">' + (o.select ? '<td class="sel-col"><input type="checkbox" class="sel" value="' + t.id + '"></td>' : '') + '<td class="muted">#' + t.id + '</td><td>' + esc(t.subject) + ' ' + tags(t.tags) +
+      h += '<tr class="clickable" data-open="' + t.id + '">' + (o.select ? '<td class="sel-col"><input type="checkbox" class="sel" value="' + t.id + '"></td>' : '') + '<td class="muted c-id">#' + t.id + '</td><td class="c-subj">' + esc(t.subject) + ' ' + tags(t.tags) +
         (t.overdue ? ' <span class="overdue small">overdue</span>' : '') + '</td>';
-      if (staff) h += '<td>' + esc(t.requesterName) + '</td><td>' + badge(t.status) + '</td><td>' + prio(t.priority) + '</td><td>' + (esc(t.assigneeName) || '<span class="muted">—</span>') + '</td>' + (o.compact ? '' : '<td>' + (esc(t.teamName) || '<span class="muted">—</span>') + '</td>');
-      else h += '<td>' + badge(t.status) + '</td>';
-      h += '<td class="muted" title="' + esc(when(t.updatedAt)) + '">' + esc(ago(t.updatedAt)) + '</td></tr>';
+      if (staff)
+        h += '<td class="c-req">' + esc(t.requesterName) + '</td><td class="c-status">' + badge(t.status) + '</td><td class="c-prio">' + prio(t.priority) + '</td><td class="c-asg">' +
+          (t.assigneeName ? '<span class="m-only muted">→ </span>' + esc(t.assigneeName) : '<span class="muted">—</span>') + '</td>' + (o.compact ? '' : '<td class="c-team">' + (esc(t.teamName) || '<span class="muted">—</span>') + '</td>');
+      else h += '<td class="c-status">' + badge(t.status) + '</td>';
+      h += '<td class="muted c-upd" title="' + esc(when(t.updatedAt)) + '">' + esc(ago(t.updatedAt)) + '</td></tr>';
     }
     return h + '</tbody></table></div>';
   }
@@ -277,7 +296,8 @@
       if (view !== 'mine' && view !== 'unassigned')
         filters += '<select name="assignee">' + opts([{ value: 'none', label: 'Unassigned' }].concat(B.agents.map((a) => ({ value: a.email, label: a.name }))), q.assignee, 'Any assignee') + '</select>';
     }
-    filters += '<button class="btn">Filter</button></form>';
+    const active = ['status', 'priority', 'teamId', 'assignee'].filter((k) => q[k]).length;
+    filters += '<button class="btn" type="submit">Filter</button><button class="btn m-only" type="button" id="more-filters">Filters' + (active ? ' (' + active + ')' : '') + '</button></form>';
     const pages = Math.max(1, Math.ceil(res.total / res.pageSize));
     main.innerHTML =
       '<div class="topline"><h1>' + esc(VIEW_TITLES[view] || 'Tickets') + ' <span class="muted" style="font-weight:400">(' + res.total + ')</span></h1>' + link('new', {}, '+ New ticket', 'btn primary') + '</div>' + filters +
@@ -298,6 +318,7 @@
       nav(patch);
     };
     $$('#filters select').forEach((s) => (s.onchange = () => $('#filters').requestSubmit()));
+    $('#more-filters').onclick = () => $('#filters').classList.toggle('show-more');
     $$('th[data-sort]').forEach((th) => (th.onclick = () => nav({ sort: th.dataset.sort, dir: q.sort === th.dataset.sort && q.dir === 'desc' ? 'asc' : 'desc', p: '' })));
     if ($('#prev')) $('#prev').onclick = () => nav({ p: res.page - 1 });
     if ($('#next')) $('#next').onclick = () => nav({ p: res.page + 1 });

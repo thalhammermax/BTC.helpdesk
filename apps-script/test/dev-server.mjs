@@ -68,7 +68,9 @@ const page = (params) => {
   return html
     .replace("<?!= include('Styles') ?>", () => fs.readFileSync(path.join(SRC, 'Styles.html'), 'utf8'))
     .replace("<?!= include('App') ?>", () => shim + fs.readFileSync(path.join(SRC, 'App.html'), 'utf8'))
-    .replace('<?!= initial ?>', () => JSON.stringify(initial));
+    .replace('<?!= initial ?>', () => JSON.stringify(initial))
+    // Apps Script adds this via HtmlOutput.addMetaTag (see doGet)
+    .replace('<meta charset="utf-8" />', '<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">');
 };
 
 http
