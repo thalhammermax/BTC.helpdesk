@@ -124,8 +124,57 @@ const Entra = {
 
   NEEDED: {
     create: ['User.ReadWrite.All', 'GroupMember.ReadWrite.All', 'Synchronization.ReadWrite.All'],
-    password: ['User-PasswordProfile.ReadWrite.All'],
-    mfa: ['UserAuthenticationMethod.ReadWrite.All'],
+    password: ['User-PasswordProfile.ReadWrite.All', 'RoleManagement.Read.Directory'],
+    mfa: ['UserAuthenticationMethod.ReadWrite.All', 'RoleManagement.Read.Directory'],
+  },
+
+  /**
+   * Is this account off-limits for help desk resets? Checked by the help desk itself before every password
+   * or MFA change: Microsoft does NOT stop an app with User-PasswordProfile.ReadWrite.All from resetting admins.
+   * Protected: help desk owners, the Settings list, anyone with an Entra admin role (active or PIM-eligible),
+   * and members of role-assignable groups. If any check can't be done, the account counts as protected.
+   * Returns {protected, reason}.
+   */
+  protection(u) {
+    const ids = [u.userPrincipalName, u.mail].concat(u.otherMails || []).filter(Boolean).map((x) => String(x).toLowerCase());
+    const s = Settings.get();
+    const listed = (s.bootstrapAdmins || []).concat(s.msProtected || []).map((x) => String(x).toLowerCase());
+    if (ids.some((x) => listed.indexOf(x) >= 0)) return { protected: true, reason: (s.bootstrapAdmins || []).some((x) => ids.indexOf(String(x).toLowerCase()) >= 0) ? 'help desk owner' : 'on the protected accounts list in Settings' };
+    const fail = (what, e) => ({ protected: true, reason: 'couldn’t check ' + what + ' (' + (e.code === 403 ? 'the app needs RoleManagement.Read.Directory — add it as an Application permission and grant admin consent' : e.graph || e.message) + '), so resets are blocked to be safe' });
+    const id = encodeURIComponent(u.id);
+    // 1. active admin roles (directly assigned)
+    try {
+      const r = Entra.graph('get', "/roleManagement/directory/roleAssignments?$filter=" + encodeURIComponent("principalId eq '" + u.id + "'") + '&$expand=roleDefinition($select=displayName)') || {};
+      if ((r.value || []).length) return { protected: true, reason: 'has the admin role ' + r.value.map((x) => (x.roleDefinition && x.roleDefinition.displayName) || 'admin').join(', ') };
+    } catch (e) {
+      return fail('admin roles', e);
+    }
+    // 2. roles they can activate (Privileged Identity Management); tenants without PIM licensing just say so
+    try {
+      const r = Entra.graph('get', "/roleManagement/directory/roleEligibilitySchedules?$filter=" + encodeURIComponent("principalId eq '" + u.id + "'") + '&$expand=roleDefinition($select=displayName)') || {};
+      if ((r.value || []).length) return { protected: true, reason: 'is eligible for the admin role ' + r.value.map((x) => (x.roleDefinition && x.roleDefinition.displayName) || 'admin').join(', ') };
+    } catch (e) {
+      if (!/licen[cs]e|P2|premium|AadPremiumLicenseRequired/i.test(e.graph || '')) return fail('eligible admin roles', e);
+    }
+    // 3. groups that can hold admin roles (roles given through a group)
+    try {
+      let url = '/users/' + id + '/transitiveMemberOf/microsoft.graph.group?$select=displayName,isAssignableToRole&$top=999';
+      for (let page = 0; url && page < 20; page++) {
+        const r = Entra.graph('get', url) || {};
+        const g = (r.value || []).find((x) => x.isAssignableToRole);
+        if (g) return { protected: true, reason: 'is in the role-assignable group “' + g.displayName + '”' };
+        url = r['@odata.nextLink'] || '';
+      }
+    } catch (e) {
+      return fail('group memberships', e);
+    }
+    return { protected: false, reason: '' };
+  },
+
+  /** Throw unless the account may be reset from the help desk. */
+  assertResettable(u, what) {
+    const p = Entra.protection(u);
+    if (p.protected) throw new Error('The help desk won’t ' + what + ' for ' + u.userPrincipalName + ': ' + p.reason + '. Protected accounts can only be changed in Entra by an administrator.');
   },
 
   /** A clear reason for a refusal: the permission isn't granted yet, or Microsoft is protecting the account. */
@@ -344,7 +393,7 @@ const Entra = {
   findUser(email) {
     email = String(email || '').trim().toLowerCase();
     if (!/^[^\s@']+@[^\s@']+\.[^\s@']+$/.test(email)) throw new Error('Enter their email address.');
-    const sel = '$select=id,displayName,userPrincipalName,mail,accountEnabled,jobTitle,onPremisesSyncEnabled';
+    const sel = '$select=id,displayName,userPrincipalName,mail,otherMails,accountEnabled,jobTitle,onPremisesSyncEnabled';
     let u = Entra.graph('get', '/users/' + encodeURIComponent(email) + '?' + sel, null, { allow404: true });
     if (!u) {
       const r = Entra.graph('get', '/users?' + sel + "&$filter=" + encodeURIComponent("mail eq '" + email + "' or proxyAddresses/any(x:x eq 'smtp:" + email + "')"), null, { headers: { ConsistencyLevel: 'eventual' } });
@@ -357,7 +406,8 @@ const Entra = {
   lookup(user, a) {
     const u = Entra.findUser(a.email);
     if (!u) return { found: false };
-    return { found: true, displayName: u.displayName, upn: u.userPrincipalName, jobTitle: u.jobTitle || '', enabled: u.accountEnabled !== false, synced: !!u.onPremisesSyncEnabled };
+    const p = Entra.protection(u);
+    return { found: true, displayName: u.displayName, upn: u.userPrincipalName, jobTitle: u.jobTitle || '', enabled: u.accountEnabled !== false, synced: !!u.onPremisesSyncEnabled, protected: p.protected, protectedReason: p.reason };
   },
 
   /**
@@ -368,6 +418,7 @@ const Entra = {
     const u = Entra.findUser(a.email);
     if (!u) throw new Error('No Microsoft account found for ' + a.email + '.');
     if (u.onPremisesSyncEnabled) throw new Error(u.userPrincipalName + ' is synced from on-premises Active Directory; reset the password there.');
+    Entra.assertResettable(u, 'reset the password');
     const ticket = a.ticketId ? Tickets.get(a.ticketId) : null;
     const password = Entra.randomPassword();
     const forceChange = a.forceChange !== false;
@@ -430,6 +481,8 @@ const Entra = {
   methods(user, a) {
     const u = Entra.findUser(a.email);
     if (!u) return { found: false };
+    const p = Entra.protection(u);
+    if (p.protected) return { found: true, displayName: u.displayName, upn: u.userPrincipalName, enabled: u.accountEnabled !== false, methods: [], protected: true, protectedReason: p.reason };
     let methods = [];
     try {
       methods = Entra.listMethods(u.id).map(({ id, label, detail, removable }) => ({ id, label, detail, removable }));
@@ -448,6 +501,7 @@ const Entra = {
   resetMfa(user, a) {
     const u = Entra.findUser(a.email);
     if (!u) throw new Error('No Microsoft account found for ' + a.email + '.');
+    Entra.assertResettable(u, 'reset sign-in methods');
     const ticket = a.ticketId ? Tickets.get(a.ticketId) : null;
     const pickIds = Array.isArray(a.methodIds) && a.methodIds.length ? a.methodIds : null;
     let list;

@@ -15,7 +15,7 @@ function setup({ configure = true } = {}) {
   const hd = loadHelpdesk({ mailbox: MAILBOX, user: MAILBOX });
   hd.ctx.setup();
   hd.ctx.Utilities.sleep = () => {};
-  const g = { users: [{ id: 'u0', userPrincipalName: 'noa.katz@beth-tikvah.org', mail: 'noa.katz@beth-tikvah.org' }], deleted: ['noa.katz2@beth-tikvah.org'], members: [], calls: [], onDemand: [], posted: [], roles: ['User.ReadWrite.All', 'GroupMember.ReadWrite.All', 'Synchronization.ReadWrite.All', 'User-PasswordProfile.ReadWrite.All', 'UserAuthenticationMethod.ReadWrite.All'] };
+  const g = { users: [{ id: 'u0', userPrincipalName: 'noa.katz@beth-tikvah.org', mail: 'noa.katz@beth-tikvah.org' }], deleted: ['noa.katz2@beth-tikvah.org'], members: [], calls: [], onDemand: [], posted: [], roles: ['User.ReadWrite.All', 'GroupMember.ReadWrite.All', 'Synchronization.ReadWrite.All', 'User-PasswordProfile.ReadWrite.All', 'UserAuthenticationMethod.ReadWrite.All', 'RoleManagement.Read.Directory'], roleAssign: { uadmin: ['Global Administrator'] }, eligible: {}, groupsOf: {}, pim: true };
   const res = (code, body) => ({ getResponseCode: () => code, getHeaders: () => ({}), getContentText: () => (body == null ? '' : typeof body === 'string' ? body : JSON.stringify(body)) });
   hd.ctx.UrlFetchApp = {
     fetch(url, opts) {
@@ -40,6 +40,13 @@ function setup({ configure = true } = {}) {
       const body = opts.payload ? JSON.parse(opts.payload) : null;
       let m;
       if ((m = path.match(/^\/users\?.*startswith\((userPrincipalName|mail),'([^']+)'\)/))) return res(200, { value: g.users.filter((u) => String(u[m[1]] || '').startsWith(m[2])) });
+      if (/^\/roleManagement\//.test(path) && !can('RoleManagement.Read.Directory')) return res(403, { error: { code: 'Authorization_RequestDenied', message: 'Insufficient privileges to complete the operation.' } });
+      if ((m = path.match(/^\/roleManagement\/directory\/roleAssignments\?.*principalId eq '(\w+)'/))) return res(200, { value: (g.roleAssign[m[1]] || []).map((n) => ({ roleDefinition: { displayName: n } })) });
+      if ((m = path.match(/^\/roleManagement\/directory\/roleEligibilitySchedules\?.*principalId eq '(\w+)'/))) {
+        if (!g.pim) return res(400, { error: { code: 'AadPremiumLicenseRequired', message: 'The tenant needs an AAD Premium 2 license.' } });
+        return res(200, { value: (g.eligible[m[1]] || []).map((n) => ({ roleDefinition: { displayName: n } })) });
+      }
+      if ((m = path.match(/^\/users\/(\w+)\/transitiveMemberOf\/microsoft\.graph\.group/))) return res(200, { value: g.groupsOf[m[1]] || [] });
       if ((m = path.match(/^\/users\/([^/?]+@[^/?]+)\?/))) {
         const u = g.users.find((x) => x.userPrincipalName === m[1]);
         return u ? res(200, u) : res(404, { error: { code: 'Request_ResourceNotFound', message: 'not found' } });
@@ -189,7 +196,7 @@ test('reset a Microsoft password: new temporary password in a link, optional sig
   g.users.push({ id: 'u8', userPrincipalName: 'old.ad@beth-tikvah.org', onPremisesSyncEnabled: true });
   // found by alias too
   const who = hd.api('entraLookup', { email: 'sgold@beth-tikvah.org' });
-  assert.deepEqual({ ...who }, { found: true, displayName: 'Sarah Gold', upn: 'sarah.gold@beth-tikvah.org', jobTitle: '', enabled: true, synced: false });
+  assert.deepEqual({ ...who }, { found: true, displayName: 'Sarah Gold', upn: 'sarah.gold@beth-tikvah.org', jobTitle: '', enabled: true, synced: false, protected: false, protectedReason: '' });
   assert.equal(hd.api('entraLookup', { email: 'nobody@beth-tikvah.org' }).found, false);
 
   const out = hd.api('entraResetPassword', { ticketId: t.id, email: 'sgold@beth-tikvah.org', signOut: true });
@@ -211,7 +218,7 @@ test('reset a Microsoft password: new temporary password in a link, optional sig
   assert.equal(g.patched.body.passwordProfile.forceChangePasswordNextSignIn, false);
   assert.equal(out2.password, g.patched.body.passwordProfile.password);
   // Microsoft protects admins; on-prem accounts are refused; unknown accounts too
-  assert.throws(() => hd.api('entraResetPassword', { email: 'it.admin@beth-tikvah.org' }), /almost certainly an admin account/);
+  assert.throws(() => hd.api('entraResetPassword', { email: 'it.admin@beth-tikvah.org' }), /won’t reset the password for it\.admin@beth-tikvah\.org: has the admin role Global Administrator/);
   assert.throws(() => hd.api('entraResetPassword', { email: 'old.ad@beth-tikvah.org' }), /on-premises/);
   assert.throws(() => hd.api('entraResetPassword', { email: 'nobody@beth-tikvah.org' }), /No Microsoft account/);
   // requesters can't
@@ -262,7 +269,7 @@ test('reset MFA: lists methods, removes them (default last), signs out, optional
   assert.deepEqual(out2.removed, ['Email (for password reset) (s•••@gmail.com)']);
   assert.match(out2.tapError, /turned off for your organization/);
   assert.equal(out2.signedOut, false);
-  assert.throws(() => hd.api('entraResetMfa', { email: 'it.admin@beth-tikvah.org' }), /almost certainly an admin account/);
+  assert.throws(() => hd.api('entraResetMfa', { email: 'it.admin@beth-tikvah.org' }), /has the admin role Global Administrator/);
   hd.as(VP);
   assert.throws(() => hd.api('entraResetMfa', { email: 'sarah.gold@beth-tikvah.org' }), /agents/);
 });
@@ -283,4 +290,55 @@ test('a permission missing from the token is named; a newly granted one is picke
   const r = hd.api('entraMethods', { email: 'sarah.gold@beth-tikvah.org' });
   assert.equal(r.methods.length, 1);
   assert.equal(g.tokens, before + 1, 'fetched a fresh token after the refusal');
+});
+
+test('SAFEGUARD: agents cannot reset passwords or MFA of admins, eligible admins, role-group members, owners or listed accounts', () => {
+  const { hd, g } = setup();
+  const add = (id, upn) => g.users.push({ id, userPrincipalName: upn, mail: upn, displayName: upn.split('@')[0] });
+  add('ua', 'global.admin@beth-tikvah.org');
+  add('ue', 'eligible.admin@beth-tikvah.org');
+  add('ug', 'group.admin@beth-tikvah.org');
+  add('uo', 'max.thalhammer@beth-tikvah.org'); // a help desk owner
+  add('ul', 'breakglass@beth-tikvah.org');
+  add('uok', 'regular.staff@beth-tikvah.org');
+  g.roleAssign.ua = ['Global Administrator'];
+  g.eligible.ue = ['User Administrator'];
+  g.groupsOf.ug = [{ displayName: 'Staff', isAssignableToRole: false }, { displayName: 'IT Admins', isAssignableToRole: true }];
+  g.methods = [{ '@odata.type': '#microsoft.graph.microsoftAuthenticatorAuthenticationMethod', id: 'ma1' }];
+  hd.as(ADMIN);
+  hd.api('saveSettings', { msProtected: 'Breakglass@beth-tikvah.org' });
+  hd.as(AGENT); // a regular agent
+  const expect = {
+    'global.admin@beth-tikvah.org': /has the admin role Global Administrator/,
+    'eligible.admin@beth-tikvah.org': /eligible for the admin role User Administrator/,
+    'group.admin@beth-tikvah.org': /role-assignable group “IT Admins”/,
+    'max.thalhammer@beth-tikvah.org': /help desk owner/,
+    'breakglass@beth-tikvah.org': /protected accounts list/,
+  };
+  for (const [email, re] of Object.entries(expect)) {
+    g.patched = null;
+    const before = g.methods.length;
+    assert.throws(() => hd.api('entraResetPassword', { email }), re, email);
+    assert.throws(() => hd.api('entraResetMfa', { email }), re, email);
+    assert.equal(g.patched, null, 'no password change sent for ' + email);
+    assert.equal(g.methods.length, before, 'no method removed for ' + email);
+    const look = hd.api('entraLookup', { email });
+    assert.equal(look.protected, true);
+    const m = hd.api('entraMethods', { email });
+    assert.equal(m.protected, true);
+    assert.deepEqual(m.methods, [], 'methods of protected accounts aren’t listed');
+  }
+  // without PIM licensing the eligibility check is skipped, not fatal
+  g.pim = false;
+  assert.equal(hd.api('entraLookup', { email: 'regular.staff@beth-tikvah.org' }).protected, false);
+  hd.api('entraResetPassword', { email: 'regular.staff@beth-tikvah.org' });
+  assert.equal(g.patched.id, 'uok', 'regular staff can still be reset');
+  // fail closed: without the role-reading permission nobody can be reset
+  g.roles = g.roles.filter((r) => r !== 'RoleManagement.Read.Directory');
+  hd.props.delete('MS_TOKEN'); // a token issued after the permission was removed
+  g.patched = null;
+  assert.throws(() => hd.api('entraResetPassword', { email: 'regular.staff@beth-tikvah.org' }), /couldn’t check admin roles.*RoleManagement\.Read\.Directory.*blocked to be safe/);
+  assert.equal(g.patched, null);
+  hd.as(ADMIN);
+  assert.match(hd.api('testEntra').permissions[1], /✗ Password resets — missing RoleManagement\.Read\.Directory/);
 });

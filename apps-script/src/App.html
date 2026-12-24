@@ -1489,7 +1489,7 @@
         '<label class="check"><input type="checkbox" name="forceChange" checked> Make them choose a new password when they sign in</label>' +
         '<label class="check"><input type="checkbox" name="signOut"> Sign them out everywhere (if the account may be compromised)</label>' +
         (P && P.enabled ? '<label class="check"><input type="checkbox" name="passwordLink" checked> Put the temporary password in a Password Pusher link</label>' : '') +
-        '<div class="hint">⚠ Make sure you know who’s asking: if the request didn’t come from them directly, confirm by phone or in person before resetting. Admin accounts can’t be reset from here.</div>',
+        '<div class="hint">⚠ Make sure you know who’s asking: if the request didn’t come from them directly, confirm by phone or in person before resetting. Admin and protected accounts can’t be reset from here.</div>',
       async (f) => {
         if (!confirm('Reset the Microsoft password for ' + f.email.value.trim() + '? Their current password stops working right away.')) throw new Error('Cancelled — nothing was changed.');
         const out = await call('entraResetPassword', {
@@ -1525,7 +1525,10 @@
         who.innerHTML = !r2.found
           ? '<span class="overdue">No Microsoft account with that address.</span>'
           : '✓ <strong>' + esc(r2.displayName) + '</strong>' + (r2.jobTitle ? ' · ' + esc(r2.jobTitle) : '') + (r2.upn.toLowerCase() !== v.toLowerCase() ? ' · signs in as ' + esc(r2.upn) : '') +
-            (r2.enabled ? '' : ' <span class="overdue">(account is disabled)</span>') + (r2.synced ? ' <span class="overdue">(synced from on-premises AD — reset it there)</span>' : '');
+            (r2.enabled ? '' : ' <span class="overdue">(account is disabled)</span>') + (r2.synced ? ' <span class="overdue">(synced from on-premises AD — reset it there)</span>' : '') +
+            (r2.protected ? '<div class="overdue">🛡 Protected: ' + esc(r2.protectedReason) + '. Can’t be reset from the help desk.</div>' : '');
+        const sb = $('button[type=submit]', form);
+        if (sb) sb.disabled = !!r2.protected;
       } catch (err) {
         if (n === seq) who.innerHTML = '<span class="overdue">' + esc(err.message || err) + '</span>';
       }
@@ -1668,6 +1671,9 @@
         const r2 = await call('entraMethods', { email: v });
         if (n !== seq) return;
         if (!r2.found) return ($('#mfa-who').innerHTML = '<span class="overdue">No Microsoft account with that address.</span>');
+        const sb = $('button[type=submit]', form);
+        if (sb) sb.disabled = !!r2.protected;
+        if (r2.protected) return ($('#mfa-who').innerHTML = '<strong>' + esc(r2.displayName) + '</strong> · ' + esc(r2.upn) + '<div class="overdue">🛡 Protected: ' + esc(r2.protectedReason) + '. Can’t be reset from the help desk.</div>');
         found = r2;
         $('#mfa-who').innerHTML = '✓ <strong>' + esc(r2.displayName) + '</strong> · ' + esc(r2.upn) + (r2.enabled ? '' : ' <span class="overdue">(account is disabled)</span>');
         const rem = r2.methods.filter((m) => m.removable);
@@ -2744,10 +2750,12 @@
       '<label class="field">Account domain<input name="msDomain" value="' + esc(s.msDomain || '') + '" placeholder="beth-tikvah.org"></label>' +
       '<div class="grid2"><label class="field">Group for new accounts (object ID)<input name="msGroupId" value="' + esc(s.msGroupId || '') + '" placeholder="the group assigned to the Google Workspace app"></label>' +
       '<label class="field">Google Workspace enterprise app (object ID)<input name="msGoogleAppId" value="' + esc(s.msGoogleAppId || '') + '" placeholder="for provision on demand"></label></div>' +
+      '<label class="field">Protected accounts (never reset from the help desk)<textarea name="msProtected" rows="2" placeholder="one email per line, e.g. break-glass or service accounts">' + esc((s.msProtected || []).join('\n')) + '</textarea></label>' +
+      '<div class="hint">Always protected as well: help desk owners, anyone with an Entra admin role (active or eligible), and members of role-assignable groups. If the help desk can’t check, it refuses.</div>' +
       '<div class="row"><button type="button" class="btn sm" id="ms-test">Test connection</button><span class="hint">Save first, then test.</span></div><div id="ms-test-out" class="hint"></div>' +
       '<details class="hint"><summary>How to set this up in Entra (about 10 minutes)</summary><ol style="padding-left:18px;line-height:1.6">' +
       '<li><strong>App registration:</strong> entra.microsoft.com → App registrations → New registration → name it “BTC Help Desk” (single tenant, no redirect URI). Copy the <em>Application (client) ID</em> and <em>Directory (tenant) ID</em> into the boxes above.</li>' +
-      '<li><strong>Permissions:</strong> API permissions → Add → Microsoft Graph → <em>Application permissions</em>: <span class="kw">User.ReadWrite.All</span>, <span class="kw">GroupMember.ReadWrite.All</span>, <span class="kw">Synchronization.ReadWrite.All</span>, <span class="kw">User-PasswordProfile.ReadWrite.All</span> (password resets) and <span class="kw">UserAuthenticationMethod.ReadWrite.All</span> (MFA resets). Then click <em>Grant admin consent</em>.</li>' +
+      '<li><strong>Permissions:</strong> API permissions → Add → Microsoft Graph → <em>Application permissions</em>: <span class="kw">User.ReadWrite.All</span>, <span class="kw">GroupMember.ReadWrite.All</span>, <span class="kw">Synchronization.ReadWrite.All</span>, <span class="kw">User-PasswordProfile.ReadWrite.All</span> (password resets), <span class="kw">UserAuthenticationMethod.ReadWrite.All</span> (MFA resets) and <span class="kw">RoleManagement.Read.Directory</span> (so resets can refuse admin accounts). Then click <em>Grant admin consent</em>.</li>' +
       '<li><strong>Secret:</strong> Certificates &amp; secrets → New client secret (e.g. 24 months) → copy its <em>Value</em> into Client secret above. Put a reminder in your calendar before it expires.</li>' +
       '<li><strong>Group:</strong> Groups → New group → Security, e.g. “Google Workspace users”. Copy its <em>Object ID</em> above. Then Enterprise applications → your Google Workspace app → Users and groups → Add user/group → add that group.</li>' +
       '<li><strong>Google app:</strong> on that enterprise app’s Overview, copy its <em>Object ID</em> above. Under Provisioning, make sure Scope is “Sync only assigned users and groups”.</li>' +
@@ -2793,7 +2801,7 @@
         mailStartDate: f.mailStartDate.value.trim(),
         sla: {},
       };
-      Object.assign(patch, { msEnabled: f.msEnabled.checked, msTenantId: f.msTenantId.value.trim(), msClientId: f.msClientId.value.trim(), msDomain: f.msDomain.value.trim(), msGroupId: f.msGroupId.value.trim(), msGoogleAppId: f.msGoogleAppId.value.trim() });
+      Object.assign(patch, { msEnabled: f.msEnabled.checked, msTenantId: f.msTenantId.value.trim(), msClientId: f.msClientId.value.trim(), msDomain: f.msDomain.value.trim(), msGroupId: f.msGroupId.value.trim(), msGoogleAppId: f.msGoogleAppId.value.trim(), msProtected: f.msProtected.value });
       if (f.msSecretClear && f.msSecretClear.checked) patch.msClientSecret = '';
       else if (f.msClientSecret.value.trim()) patch.msClientSecret = f.msClientSecret.value.trim();
       if (f.pwpushTokenClear && f.pwpushTokenClear.checked) patch.pwpushToken = '';

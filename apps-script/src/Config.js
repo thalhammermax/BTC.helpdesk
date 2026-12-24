@@ -53,6 +53,8 @@ const Settings = {
       msDomain: 'beth-tikvah.org',
       msGroupId: '',
       msGoogleAppId: '',
+      // never reset from the help desk (on top of owners and anyone with an Entra admin role)
+      msProtected: [],
       pwpushEnabled: true,
       pwpushUrl: 'https://pwpush.com',
       pwpushDays: 2,
@@ -105,6 +107,7 @@ const Settings = {
     next.pwpushViews = Math.min(100, Math.max(1, Math.round(Number(next.pwpushViews)) || 3));
     next.pwpushEnabled = next.pwpushEnabled !== false;
     next.msEnabled = !!next.msEnabled;
+    next.msProtected = Rules.parseList(next.msProtected).map((x) => x.toLowerCase());
     const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     for (const k of ['msTenantId', 'msClientId', 'msGroupId', 'msGoogleAppId', 'msDomain']) next[k] = String(next[k] || '').trim();
     next.msDomain = next.msDomain.toLowerCase().replace(/^@/, '');
