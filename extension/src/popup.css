@@ -21,7 +21,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); padding: 8px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .btn:disabled { opacity: .6; cursor: default; }
-.link { background: none; border: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0; }
+.link { background: none; border: none; color: var(--accent); cursor: pointer; font: inherit; padding: 0; white-space: nowrap; }
 .g-btn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 6px; font: inherit; font-weight: 600; cursor: pointer; }
 .g-btn:hover { background: var(--surface); }
 .tabs { display: flex; border-bottom: 1px solid var(--border); padding: 0 8px; }

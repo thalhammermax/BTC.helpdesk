@@ -45,7 +45,11 @@ $('#retry').onclick = async () => {
 
 async function main(me) {
   show('#view-main');
-  $('#hd-name').textContent = me.helpdeskName || 'Help Desk';
+  // The full name is long for a popup: "Beth Tikvah Congregation Technology Help Desk" → "Technology Help Desk"
+  const name = me.helpdeskName || 'Help Desk';
+  const short = /(\S+\s+Help\s*Desk)$/i.exec(name);
+  $('#hd-name').textContent = name.length > 24 && short ? short[1] : name;
+  $('#hd-name').title = name;
   $('#who').textContent = me.email;
   $('#who').classList.remove('hidden');
   if (me.isAgent) $('#tab-assigned').classList.remove('hidden');
