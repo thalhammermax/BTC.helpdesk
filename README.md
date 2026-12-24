@@ -86,3 +86,14 @@ The recommended deployment is **Azure**: App Service, PostgreSQL Flexible Server
 Any Docker host also works (`docker compose up -d --build`, attachments on a local volume).
 
 **Product setup** (Entra app registration, the Gmail mailbox, rolling out the Chrome extension through Google Workspace) is in **[docs/SETUP.md](docs/SETUP.md)**.
+
+## Password links (Password Pusher)
+
+On a ticket, agents can click **🔑 Password link** to turn a password into a Password Pusher link that
+expires after a few views or days (defaults: 3 views / 2 days, click-to-reveal on). The link is added to the reply;
+the password goes straight to Password Pusher from Apps Script and is never stored in the sheet, ticket,
+activity log or mail log. The activity log only records that a link was shared and its limits.
+
+Settings → *Password links* sets the server (pwpush.com or a self-hosted copy, https only), the defaults, and an
+optional API token. The token is kept in script properties and never sent to the browser; with it, pushes belong
+to your pwpush.com account (you can see and expire them there) and are labelled with the ticket number.

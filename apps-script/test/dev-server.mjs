@@ -13,6 +13,13 @@ const MAILBOX = 'helpdesk@beth-tikvah.org';
 const ACCOUNT = process.env.SCRIPT_ACCOUNT || MAILBOX;
 const hd = loadHelpdesk({ mailbox: ACCOUNT, user: ACCOUNT });
 hd.ctx.setup();
+// Pretend Password Pusher, so the password-link dialog can be tried offline.
+hd.ctx.UrlFetchApp = {
+  fetch: () => {
+    const tok = Math.random().toString(36).slice(2, 12);
+    return { getResponseCode: () => 201, getContentText: () => JSON.stringify({ url_token: tok, html_url: 'https://pwpush.com/p/' + tok }) };
+  },
+};
 
 // sample data
 hd.as('max.thalhammer@beth-tikvah.org');

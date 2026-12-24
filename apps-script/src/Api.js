@@ -16,6 +16,7 @@ const Api = {
     getThumbnails: 'any',
     categories: 'any',
     updateTicket: 'staff',
+    pushPassword: 'staff',
     bulkUpdate: 'staff',
     mergeTicket: 'staff',
     dashboard: 'staff',
@@ -152,6 +153,7 @@ const Api = {
         priorities: HD.PRIORITIES,
         mailbox: Settings.mailbox(),
         defaultTeamId: staff ? Settings.get().defaultTeamId : '',
+        pwpush: staff ? (({ enabled, url, days, views }) => ({ enabled, url, days, views }))(PwPush.config()) : null,
       };
     },
 
@@ -598,12 +600,19 @@ const Api = {
         scriptAccount: Settings.scriptAccount(),
         sendAsStatus: Outbound.sendAsStatus(),
         alwaysNotifyList: Notify.watchers(),
+        pwpushTokenSet: PwPush.config().tokenSet,
         deploymentUrl: ScriptApp.getService().getUrl() || '',
       });
     },
 
+    pushPassword(user, a) {
+      return PwPush.push(user, a);
+    },
+
     saveSettings(user, a) {
       a = Object.assign({}, a);
+      if ('pwpushToken' in a) PwPush.setToken(a.pwpushToken); // kept in script properties, never in the sheet
+      delete a.pwpushToken;
       delete a.bootstrapAdmins; // owners are managed on the System page, by owners only
       delete a.helpdeskAddress;
       Settings.save(a);

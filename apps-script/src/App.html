@@ -82,6 +82,76 @@
   }
 
   // ---------- modal ----------
+  /** Random password from characters that are easy to read aloud and type (no 0/O, 1/l/I). */
+  function randomPassword(n) {
+    const sets = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!@#$%*?-_'];
+    const all = sets.join('');
+    const pick = (s) => {
+      const r = new Uint32Array(1);
+      const lim = Math.floor(4294967296 / s.length) * s.length;
+      do crypto.getRandomValues(r);
+      while (r[0] >= lim);
+      return s[r[0] % s.length];
+    };
+    const out = sets.map(pick);
+    while (out.length < n) out.push(pick(all));
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = all.indexOf(pick(all)) % (i + 1);
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out.join('');
+  }
+
+  /** Password Pusher: make an expiring link and put it in the reply box. The password itself is never saved. */
+  function passwordLinkModal(t, textarea) {
+    const P = S.boot.pwpush;
+    const form = modal(
+      'Share a password',
+      '<label class="field">Password or secret<div class="row" style="flex-wrap:nowrap"><input name="payload" type="password" autocomplete="off" spellcheck="false" style="flex:1;font-family:ui-monospace,Menlo,monospace">' +
+        '<button type="button" class="btn sm" data-gen>Generate</button><button type="button" class="btn sm" data-show>Show</button></div></label>' +
+        '<div class="row"><label class="field" style="flex:1">Expires after (views)<input name="views" inputmode="numeric" value="' + P.views + '"></label>' +
+        '<label class="field" style="flex:1">or after (days)<input name="days" inputmode="numeric" value="' + P.days + '"></label></div>' +
+        '<label class="field">Passphrase (optional)<input name="passphrase" autocomplete="off" placeholder="the viewer must type this to see the password"></label>' +
+        '<label class="check"><input type="checkbox" name="clickToReveal" checked> Require a click to reveal (stops email link scanners from using up a view)</label>' +
+        '<div class="hint">The password is sent to ' + esc(P.url.replace(/^https:\/\//, '')) + ' and is not saved in the help desk. A link is added to your reply' + (t ? ' to ' + esc(t.requesterName) : '') + '. If you set a passphrase, tell them it separately (phone or text), not in the same email.</div>',
+      async (f) => {
+        const out = await call('pushPassword', {
+          ticketId: t ? t.id : 0,
+          payload: f.payload.value,
+          views: f.views.value,
+          days: f.days.value,
+          passphrase: f.passphrase.value,
+          clickToReveal: f.clickToReveal.checked,
+        });
+        f.payload.value = '';
+        const line =
+          'Here is the password: ' + out.url + '\n(This link stops working after ' + out.views + ' view' + (out.views > 1 ? 's' : '') + ' or ' + out.days + ' day' + (out.days > 1 ? 's' : '') + ', whichever comes first' +
+          (f.passphrase.value ? '. You will need the passphrase I give you separately' : '') + '.)';
+        if (textarea) {
+          textarea.value = (textarea.value.trim() ? textarea.value.replace(/\s*$/, '\n\n') : '') + line;
+          textarea.focus();
+        }
+        try {
+          await navigator.clipboard.writeText(out.url);
+          toast('Password link added to your reply (and copied)');
+        } catch (e) {
+          toast('Password link added to your reply');
+        }
+      },
+      'Create link',
+    );
+    const pw = form.payload;
+    $('[data-gen]', form).onclick = () => {
+      pw.value = randomPassword(16);
+      pw.type = 'text';
+      $('[data-show]', form).textContent = 'Hide';
+    };
+    $('[data-show]', form).onclick = (e) => {
+      pw.type = pw.type === 'password' ? 'text' : 'password';
+      e.target.textContent = pw.type === 'password' ? 'Show' : 'Hide';
+    };
+  }
+
   function modal(title, bodyHtml, onSubmit, submitLabel) {
     const root = $('#modal-root');
     root.innerHTML =
@@ -556,6 +626,7 @@
       case 'auto_assigned': return 'auto-assigned' + (d.rules && d.rules.length ? ' by rule ' + d.rules.map((x) => '“' + x.name + '” (' + x.hits.join(', ') + ')').join(', ') : '') + (d.teamId ? ' → ' + team(d.teamId) : '') + (d.assignee ? ' → ' + name(d.assignee) : '');
       case 'status': return 'changed status ' + label(d.from) + ' → ' + label(d.to) + (d.reason ? ' (' + d.reason + ')' : '');
       case 'priority': return 'changed priority ' + label(d.from) + ' → ' + label(d.to);
+      case 'password_link': return 'shared a password link (' + d.views + ' view' + (d.views > 1 ? 's' : '') + ' / ' + d.days + ' day' + (d.days > 1 ? 's' : '') + (d.passphrase ? ', with passphrase' : '') + ')';
       case 'assignee': return d.reason === 'commented' ? 'took the ticket by commenting' : 'assigned to ' + name(d.to);
       case 'team': return 'moved to team ' + team(d.to);
       case 'category': return 'set category ' + cat(d.to);
@@ -592,6 +663,7 @@
         '<textarea name="body" placeholder="' + (staff ? 'Write a reply… it will be emailed to ' + esc(t.requesterName) : 'Add a reply or more details…') + '"></textarea>' +
         '<div class="composer-foot"><div class="row">' +
         (staff && B.canned.length ? '<select id="canned" style="width:auto">' + opts(B.canned.map((c) => ({ value: c.id, label: c.title })), '', 'Insert canned response…') + '</select>' : '') +
+        (staff && B.pwpush && B.pwpush.enabled ? '<button type="button" class="btn sm" id="pwpush" title="Share a password as a link that expires">🔑 Password link</button>' : '') +
         '<input type="file" name="files" multiple style="width:auto;border:none"></div><div class="row">' +
         (staff ? '<select name="status" style="width:auto">' + opts([{ value: '', label: 'Send' }, { value: 'PENDING', label: 'Send & set Pending' }, { value: 'ON_HOLD', label: 'Send & set On hold' }, { value: 'RESOLVED', label: 'Send & Resolve' }], '') + '</select>' : '') +
         '<button class="btn primary" type="submit" id="send">Send</button></div></div></form>';
@@ -658,6 +730,7 @@
           }
           e.target.value = '';
         };
+      if ($('#pwpush')) $('#pwpush').onclick = () => passwordLinkModal(t, $('textarea', form));
       form.onsubmit = async (e) => {
         e.preventDefault();
         const body = $('textarea', form).value.trim();
@@ -1085,6 +1158,15 @@
       '<label class="field">Ignore mail received before (yyyy/mm/dd)<input name="mailStartDate" value="' + esc(s.mailStartDate) + '" placeholder="2026/12/24" style="max-width:160px"></label>' +
       '<label class="field">Auto-close resolved tickets after (days, 0 = never)<input name="autoCloseDays" inputmode="numeric" value="' + s.autoCloseDays + '" style="max-width:120px"></label>' +
       '</div>' +
+      '<div class="card"><h2>Password links (Password Pusher)</h2><div class="stack">' +
+      '<label class="check"><input type="checkbox" name="pwpushEnabled"' + (s.pwpushEnabled !== false ? ' checked' : '') + '> Agents can share passwords as expiring links</label>' +
+      '<label class="field">Password Pusher address<input name="pwpushUrl" value="' + esc(s.pwpushUrl || 'https://pwpush.com') + '" placeholder="https://pwpush.com"></label>' +
+      '<div class="row"><label class="field" style="flex:1">Default: expire after views<input name="pwpushViews" inputmode="numeric" value="' + (s.pwpushViews || 3) + '"></label>' +
+      '<label class="field" style="flex:1">or days<input name="pwpushDays" inputmode="numeric" value="' + (s.pwpushDays || 2) + '"></label></div>' +
+      '<label class="field">API token (optional)<input name="pwpushToken" type="password" autocomplete="off" placeholder="' + (s.pwpushTokenSet ? 'saved — leave blank to keep, type a new one to replace' : 'leave blank to push anonymously') + '"></label>' +
+      (s.pwpushTokenSet ? '<label class="check"><input type="checkbox" name="pwpushTokenClear"> Remove the saved token</label>' : '') +
+      '<div class="hint">With a token (from your account page on pwpush.com), links are created under your account so you can see and expire them there, and each is labelled with its ticket number. Without one, links are anonymous. Passwords are never stored in the help desk.</div>' +
+      '</div></div>' +
       '<div class="card"><h2>SLA targets (hours)</h2><table class="list"><thead><tr><th>Priority</th><th>First response</th><th>Resolution</th></tr></thead><tbody>' + sla + '</tbody></table><div class="hint" style="margin-top:6px">Calendar hours. 0 = no target. Overdue tickets are flagged and the assignee (or team) gets one reminder email.</div></div>' +
       '<div><button class="btn primary" type="submit">Save settings</button></div></form>';
     $('#settings').onsubmit = async (e) => {
@@ -1103,9 +1185,15 @@
         alwaysNotify: f.alwaysNotify.value,
         archiveProcessedMail: f.archiveProcessedMail.checked,
         autoCloseDays: f.autoCloseDays.value,
+        pwpushEnabled: f.pwpushEnabled.checked,
+        pwpushUrl: f.pwpushUrl.value.trim(),
+        pwpushViews: f.pwpushViews.value,
+        pwpushDays: f.pwpushDays.value,
         mailStartDate: f.mailStartDate.value.trim(),
         sla: {},
       };
+      if (f.pwpushTokenClear && f.pwpushTokenClear.checked) patch.pwpushToken = '';
+      else if (f.pwpushToken.value.trim()) patch.pwpushToken = f.pwpushToken.value.trim();
       for (const p of B.priorities) patch.sla[p] = { firstResponseHours: f['sla-' + p + '-first'].value, resolutionHours: f['sla-' + p + '-res'].value };
       const done = busy($('button[type=submit]', f));
       try {

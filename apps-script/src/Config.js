@@ -39,6 +39,11 @@ const Settings = {
         LOW: { firstResponseHours: 24, resolutionHours: 168 },
       },
       autoCloseDays: 7,
+      // Password Pusher links for agents
+      pwpushEnabled: true,
+      pwpushUrl: 'https://pwpush.com',
+      pwpushDays: 2,
+      pwpushViews: 3,
       sendAcknowledgement: true,
       reopenOnReply: true,
       notifyAgentsOnNew: true,
@@ -81,6 +86,11 @@ const Settings = {
     if (next.helpdeskAddress && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.helpdeskAddress)) throw new Error('Help desk address is not a valid email address.');
     if (next.mailStartDate && !/^\d{4}\/\d{2}\/\d{2}$/.test(next.mailStartDate)) throw new Error('Mail start date must look like 2026/12/31.');
     next.autoCloseDays = Math.max(0, Number(next.autoCloseDays) || 0);
+    next.pwpushUrl = String(next.pwpushUrl || 'https://pwpush.com').trim().replace(/\/+$/, '');
+    if (!/^https:\/\/[a-z0-9.-]+(:\d+)?(\/[^\s]*)?$/i.test(next.pwpushUrl)) throw new Error('Password Pusher address must start with https://');
+    next.pwpushDays = Math.min(90, Math.max(1, Math.round(Number(next.pwpushDays)) || 2));
+    next.pwpushViews = Math.min(100, Math.max(1, Math.round(Number(next.pwpushViews)) || 3));
+    next.pwpushEnabled = next.pwpushEnabled !== false;
     for (const p of HD.PRIORITIES) {
       const t = next.sla[p] || d.sla[p];
       next.sla[p] = { firstResponseHours: Math.max(0, Number(t.firstResponseHours) || 0), resolutionHours: Math.max(0, Number(t.resolutionHours) || 0) };
