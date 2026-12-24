@@ -6,13 +6,18 @@
  * Then run setup() once from the editor. See apps-script/README.md.
  */
 
-/** People who are always administrators (more can be added on the Users page). */
-const SETUP_ADMINS = ['max.thalhammer@beth-tikvah.org'];
+/**
+ * Owners: top-level admins. Besides everything admins can do, owners use the System page to run
+ * setup/repair, pause mail, add other owners, and give themselves edit access to the code and data,
+ * all while signed in as themselves (the web app does the work as the help desk account).
+ * More owners can be added on the System page; this list is always included.
+ */
+const SETUP_OWNERS = ['max.thalhammer@beth-tikvah.org'];
 
 /**
- * The help desk's email address. Leave '' if the script runs in the help desk mailbox itself.
- * When the script runs in another account (e.g. a shared apps account), this address must be an alias
- * of that account (or forward to it), and be listed under Gmail "Send mail as". See README.
+ * The account the script runs in, whose mailbox receives tickets and sends replies.
+ * setup() and the mail triggers refuse to run as any other account (e.g. an owner who opened
+ * the script editor), so mail is never read or sent from the wrong Gmail.
  */
 const HELPDESK_ADDRESS = 'helpdesk@beth-tikvah.org';
 
@@ -63,6 +68,7 @@ function include(name) {
 
 /** Time-driven trigger (every minute): turn new email into tickets. */
 function processInbox() {
+  if (!Web.runningAsScriptAccount()) return { skipped: 'wrong account' };
   const res = Inbound.run();
   if (res.processed) console.log('Mail: ' + JSON.stringify(res));
   return res;
@@ -70,6 +76,7 @@ function processInbox() {
 
 /** Time-driven trigger (hourly): auto-close resolved tickets and send SLA reminders. */
 function hourlyMaintenance() {
+  if (!Web.runningAsScriptAccount()) return { skipped: 'wrong account' };
   return Db.withLock(() => Maintenance.run());
 }
 
@@ -79,7 +86,25 @@ function hourlyMaintenance() {
  * Safe to run again after updates (it only adds what is missing).
  */
 function setup() {
-  Web.requireOwner();
+  Web.requireScriptAccount();
+  const out = Setup.run();
+  console.log('Help desk data: ' + out.spreadsheet);
+  console.log('Help desk address: ' + out.mailbox + ' (script account: ' + out.scriptAccount + ')');
+  if (out.sendAs === 'missing' || out.sendAs === 'pending')
+    console.warn('WARNING: ' + out.scriptAccount + ' cannot send as ' + out.mailbox + ' yet (' + out.sendAs + '). Add it under Gmail → Settings → Accounts → Send mail as.');
+  console.log('Web app: ' + (ScriptApp.getService().getUrl() || '(deploy the web app, then open it)'));
+  return out;
+}
+
+/** Stop checking mail (removes the trigger). Run setup() or use the System page to turn it back on. */
+function pauseMailProcessing() {
+  Web.requireScriptAccount();
+  Setup.setMailProcessing(false);
+}
+
+const Setup = {
+  /** Create or repair everything: data sheet, folder, labels, owners, sample data and triggers. Idempotent. */
+  run() {
   const props = PropertiesService.getScriptProperties();
   let ssId = props.getProperty('SPREADSHEET_ID');
   if (!ssId) {
@@ -103,7 +128,7 @@ function setup() {
   if (s.mailFromName === 'Beth Tikvah IT Help Desk') renamed.mailFromName = Settings.defaults().mailFromName;
   if (Object.keys(renamed).length) Settings.save(renamed);
   const admins = s.bootstrapAdmins.slice();
-  for (const a of SETUP_ADMINS) if (admins.indexOf(a.toLowerCase()) < 0) admins.push(a.toLowerCase());
+  for (const a of SETUP_OWNERS) if (admins.indexOf(a.toLowerCase()) < 0) admins.push(a.toLowerCase());
   const first = {};
   if (!Settings.get().helpdeskAddress && HELPDESK_ADDRESS) first.helpdeskAddress = HELPDESK_ADDRESS;
   if (!Settings.get().mailStartDate) first.mailStartDate = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy/MM/dd');
@@ -118,28 +143,37 @@ function setup() {
   });
 
   Inbound.labelId(Settings.get().processedLabel);
+  props.setProperty('SCRIPT_ACCOUNT', Settings.scriptAccount());
 
-  const handlers = ['processInbox', 'hourlyMaintenance'];
-  for (const t of ScriptApp.getProjectTriggers()) if (handlers.indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
-  ScriptApp.newTrigger('processInbox').timeBased().everyMinutes(1).create();
+  for (const t of ScriptApp.getProjectTriggers()) if (t.getHandlerFunction() === 'hourlyMaintenance') ScriptApp.deleteTrigger(t);
   ScriptApp.newTrigger('hourlyMaintenance').timeBased().everyHours(1).create();
+  Setup.setMailProcessing(true);
+  props.deleteProperty('mailPaused');
 
-  console.log('Help desk data: ' + ss.getUrl());
-  console.log('Help desk address: ' + Settings.mailbox() + ' (script account: ' + Settings.scriptAccount() + ')');
-  const sendAs = Outbound.sendAsStatus();
-  if (sendAs === 'missing' || sendAs === 'pending')
-    console.warn('WARNING: ' + Settings.scriptAccount() + ' cannot send as ' + Settings.mailbox() + ' yet (' + sendAs + '). Add it under Gmail → Settings → Accounts → Send mail as, then confirm the verification email.');
-  console.log('Web app: ' + (ScriptApp.getService().getUrl() || '(deploy the web app, then open it)'));
-  return { spreadsheet: ss.getUrl(), mailbox: Settings.mailbox() };
-}
+  return { spreadsheet: ss.getUrl(), mailbox: Settings.mailbox(), scriptAccount: Settings.scriptAccount(), sendAs: Outbound.sendAsStatus() };
+  },
 
-/** Stop checking mail (removes the triggers). Run setup() to turn it back on. */
-function pauseMailProcessing() {
-  Web.requireOwner();
-  for (const t of ScriptApp.getProjectTriggers()) if (t.getHandlerFunction() === 'processInbox') ScriptApp.deleteTrigger(t);
-}
+  /** Turn the every-minute mail check on or off. */
+  setMailProcessing(on) {
+    for (const t of ScriptApp.getProjectTriggers()) if (t.getHandlerFunction() === 'processInbox') ScriptApp.deleteTrigger(t);
+    if (on) ScriptApp.newTrigger('processInbox').timeBased().everyMinutes(1).create();
+    const props = PropertiesService.getScriptProperties();
+    if (on) props.deleteProperty('mailPaused');
+    else props.setProperty('mailPaused', 'true');
+  },
+};
 
 const Web = {
+  /** A trigger created by the wrong account (e.g. an owner running setup from the editor) does nothing. */
+  runningAsScriptAccount() {
+    const expected = PropertiesService.getScriptProperties().getProperty('SCRIPT_ACCOUNT');
+    if (expected && Settings.scriptAccount() !== Users.normalize(expected)) {
+      console.warn('Trigger running as ' + Settings.scriptAccount() + ' instead of ' + expected + '; skipped. Delete this trigger.');
+      return false;
+    }
+    return true;
+  },
+
   json(obj) {
     return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
   },
@@ -168,10 +202,18 @@ const Web = {
     }
   },
 
-  /** Admin-only functions must be run by the help desk account itself (e.g. from the editor). */
-  requireOwner() {
+  /**
+   * Functions run from the script editor (setup, pause) must run as the help desk account, never as
+   * an owner who has editor access, or they'd create triggers that read the owner's own Gmail.
+   * Owners use the System page in the web app instead, which always runs as the help desk account.
+   */
+  requireScriptAccount() {
+    const effective = Settings.scriptAccount();
     const active = Users.normalize(Session.getActiveUser().getEmail());
-    if (active && active !== Users.normalize(Session.getEffectiveUser().getEmail())) throw new Error('Only the help desk account can run this.');
+    if (active && active !== effective) throw new Error('Run this as the help desk account, or use the System page in the help desk web app.');
+    const expected = Users.normalize(PropertiesService.getScriptProperties().getProperty('SCRIPT_ACCOUNT') || HELPDESK_ADDRESS);
+    if (expected && effective !== expected)
+      throw new Error('This script must run as ' + expected + ', but it is running as ' + effective + '. Sign in as ' + expected + ', or use the System page in the help desk web app.');
   },
 };
 

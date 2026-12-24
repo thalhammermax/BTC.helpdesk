@@ -251,7 +251,7 @@ export function loadHelpdesk({ mailbox = 'helpdesk@beth-tikvah.org', user = mail
   const files = new Map();
   const triggers = [];
   const gmail = new FakeGmail(mailbox);
-  const state = { activeUser: user, errors: [] };
+  const state = { shared: [], activeUser: user, errors: [] };
 
   const ctx = {
     console: { log() {}, warn() {}, error: (...a) => state.errors?.push(a.join(' ')) },
@@ -278,7 +278,8 @@ export function loadHelpdesk({ mailbox = 'helpdesk@beth-tikvah.org', user = mail
     },
     DriveApp: {
       createFolder: (name) => ({ getId: () => 'folder1', name }),
-      getFolderById: () => ({
+      getFolderById: (id) => ({
+        addEditor: (e) => state.shared.push([id, e]),
         createFile(blob) {
           const id = 'file' + (files.size + 1);
           files.set(id, blob);
@@ -286,8 +287,7 @@ export function loadHelpdesk({ mailbox = 'helpdesk@beth-tikvah.org', user = mail
         },
       }),
       getFileById: (id) => {
-        if (!files.has(id)) throw new Error('No file ' + id);
-        return { getBlob: () => files.get(id) };
+        return { getBlob: () => files.get(id), addEditor: (e) => state.shared.push([id, e]) };
       },
     },
     Utilities: {
@@ -304,6 +304,7 @@ export function loadHelpdesk({ mailbox = 'helpdesk@beth-tikvah.org', user = mail
     LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
     ScriptApp: {
       getService: () => ({ getUrl: () => 'https://script.google.com/a/macros/beth-tikvah.org/s/DEPLOY/exec' }),
+      getScriptId: () => 'SCRIPT_ID',
       getProjectTriggers: () => triggers.slice(),
       deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1),
       newTrigger(fn) {

@@ -51,6 +51,13 @@ const Users = {
     return !!u && u.role === 'ADMIN';
   },
 
+  /** Owners are top-level admins (the bootstrapAdmins list, managed on the System page). */
+  isOwner(u) {
+    if (!u) return false;
+    const e = Users.normalize(u.email);
+    return Settings.get().bootstrapAdmins.indexOf(e) >= 0 || SETUP_OWNERS.map(Users.normalize).indexOf(e) >= 0;
+  },
+
   agents() {
     const admins = Settings.get().bootstrapAdmins;
     return Db.table('Users')

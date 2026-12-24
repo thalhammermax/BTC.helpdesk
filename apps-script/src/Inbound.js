@@ -54,6 +54,7 @@ const Inbound = {
         else if (result.status === 'error') summary.errors++;
         else summary.skipped++;
       }
+      props.setProperty('lastInboxRun', JSON.stringify({ at: new Date().toISOString(), summary }));
     } finally {
       props.deleteProperty('inboxRunUntil');
     }

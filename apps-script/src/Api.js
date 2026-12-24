@@ -37,8 +37,13 @@ const Api = {
     saveSettings: 'admin',
     mailLog: 'admin',
     checkMailNow: 'admin',
+    systemStatus: 'owner',
+    repairSetup: 'owner',
+    setMailProcessing: 'owner',
+    saveOwners: 'owner',
+    grantAccess: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -47,6 +52,7 @@ const Api = {
       const user = Users.current();
       if (need === 'staff' && !Users.isStaff(user)) throw new Error('Only help desk agents can do that.');
       if (need === 'admin' && !Users.isAdmin(user)) throw new Error('Only help desk administrators can do that.');
+      if (need === 'owner' && !Users.isOwner(user)) throw new Error('Only help desk owners can do that.');
       return Api.methods[method](user, args || {});
     };
     const result = Api.WRITES.indexOf(method) >= 0 ? Db.withLock(run) : run();
@@ -110,6 +116,7 @@ const Api = {
       role: user.role,
       isAgent: Users.isStaff(user),
       isAdmin: Users.isAdmin(user),
+      isOwner: Users.isOwner(user),
       helpdeskName: s.helpdeskName,
       appUrl: Settings.appUrl(),
     };
@@ -546,6 +553,9 @@ const Api = {
     },
 
     saveSettings(user, a) {
+      a = Object.assign({}, a);
+      delete a.bootstrapAdmins; // owners are managed on the System page, by owners only
+      delete a.helpdeskAddress;
       Settings.save(a);
       return Api.methods.getSettings();
     },
@@ -561,6 +571,63 @@ const Api = {
 
     checkMailNow() {
       return Inbound.run();
+    },
+
+    systemStatus() {
+      const props = PropertiesService.getScriptProperties();
+      const ssId = props.getProperty('SPREADSHEET_ID');
+      const folderId = props.getProperty('ATTACHMENTS_FOLDER_ID');
+      const triggers = ScriptApp.getProjectTriggers().map((t) => t.getHandlerFunction());
+      const last = props.getProperty('lastInboxRun');
+      return {
+        owners: Settings.get().bootstrapAdmins,
+        setupOwners: SETUP_OWNERS.map(Users.normalize),
+        scriptAccount: Settings.scriptAccount(),
+        mailbox: Settings.mailbox(),
+        expectedAccount: props.getProperty('SCRIPT_ACCOUNT') || HELPDESK_ADDRESS,
+        sendAsStatus: Outbound.sendAsStatus(),
+        mailChecking: triggers.indexOf('processInbox') >= 0,
+        maintenance: triggers.indexOf('hourlyMaintenance') >= 0,
+        mailPaused: props.getProperty('mailPaused') === 'true',
+        lastInboxRun: last ? JSON.parse(last) : null,
+        spreadsheetUrl: ssId ? 'https://docs.google.com/spreadsheets/d/' + ssId + '/edit' : '',
+        folderUrl: folderId ? 'https://drive.google.com/drive/folders/' + folderId : '',
+        scriptUrl: 'https://script.google.com/home/projects/' + ScriptApp.getScriptId() + '/edit',
+        deploymentUrl: ScriptApp.getService().getUrl() || '',
+        ticketCount: Db.table('Tickets').all().length,
+      };
+    },
+
+    repairSetup(user) {
+      Setup.run();
+      return Api.methods.systemStatus(user);
+    },
+
+    setMailProcessing(user, a) {
+      Setup.setMailProcessing(!!a.on);
+      return Api.methods.systemStatus(user);
+    },
+
+    /** args: {owners: 'a@x, b@y'} — the caller must stay an owner; SETUP_OWNERS can't be removed here. */
+    saveOwners(user, a) {
+      const list = Rules.parseList(a.owners).map(Users.normalize);
+      for (const e of list) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new Error('Not a valid email address: ' + e);
+      for (const e of SETUP_OWNERS.map(Users.normalize)) if (list.indexOf(e) < 0) list.push(e);
+      if (list.indexOf(user.email) < 0) throw new Error('You cannot remove yourself as an owner. Ask another owner to do it.');
+      Settings.save({ bootstrapAdmins: list });
+      for (const e of list) Db.table('Users').update(Users.findOrCreate(e).email, { role: 'ADMIN', active: true });
+      return Api.methods.systemStatus(user);
+    },
+
+    /** Give the signed-in owner edit access to the script project, the data sheet or the attachments folder. */
+    grantAccess(user, a) {
+      const props = PropertiesService.getScriptProperties();
+      const ids = { script: ScriptApp.getScriptId(), data: props.getProperty('SPREADSHEET_ID'), attachments: props.getProperty('ATTACHMENTS_FOLDER_ID') };
+      const id = ids[a.what];
+      if (!id) throw new Error('Unknown item.');
+      if (a.what === 'attachments') DriveApp.getFolderById(id).addEditor(user.email);
+      else DriveApp.getFileById(id).addEditor(user.email);
+      return { ok: true, what: a.what };
     },
   },
 };

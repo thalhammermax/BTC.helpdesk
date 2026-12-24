@@ -32,7 +32,66 @@ test('setup creates sheets, triggers, seed data and admin', () => {
   assert.equal(hd.api('listRules').length, 6);
   assert.equal(hd.api('categories').length, 8);
   hd.as(ANA);
-  assert.throws(() => hd.ctx.setup(), /Only the help desk account/);
+  assert.throws(() => hd.ctx.setup(), /Run this as the help desk account/);
+});
+
+test('setup refuses to run as anyone but the help desk account', () => {
+  const hd = loadHelpdesk({ mailbox: ADMIN, user: ADMIN });
+  assert.throws(() => hd.ctx.setup(), /must run as helpdesk@beth-tikvah\.org/);
+  assert.equal(hd.triggers.length, 0);
+});
+
+test('owners manage the system from their own account', () => {
+  const hd = fresh();
+  hd.as(ADMIN);
+  assert.equal(hd.api('me').isOwner, true);
+  let st = hd.api('systemStatus');
+  assert.equal(st.scriptAccount, MAILBOX);
+  assert.equal(st.mailChecking, true);
+  assert.deepEqual([...st.owners], [ADMIN]);
+
+  st = hd.api('setMailProcessing', { on: false });
+  assert.equal(st.mailChecking, false);
+  assert.equal(st.mailPaused, true);
+  assert.deepEqual(hd.triggers.map((t) => t.getHandlerFunction()), ['hourlyMaintenance']);
+  st = hd.api('repairSetup');
+  assert.equal(st.mailChecking, true);
+  assert.equal(hd.triggers.length, 2);
+
+  hd.api('grantAccess', { what: 'script' });
+  hd.api('grantAccess', { what: 'data' });
+  hd.api('grantAccess', { what: 'attachments' });
+  assert.deepEqual(hd.state.shared.map((x) => x[1]), [ADMIN, ADMIN, ADMIN]);
+  assert.equal(hd.state.shared[0][0], 'SCRIPT_ID');
+
+  // add a second owner; they become an admin and can use owner tools
+  st = hd.api('saveOwners', { owners: ADMIN + '\n' + AGENT1 });
+  assert.deepEqual([...st.owners].sort(), [AGENT1, ADMIN].sort());
+  hd.as(AGENT1);
+  assert.equal(hd.api('me').isAdmin, true);
+  assert.equal(hd.api('me').isOwner, true);
+  // the code-defined owner can't be removed; nobody can remove themselves
+  st = hd.api('saveOwners', { owners: AGENT1 });
+  assert.ok(st.owners.includes(ADMIN));
+  assert.throws(() => hd.api('saveOwners', { owners: ADMIN }), /cannot remove yourself/);
+
+  // plain admins can't use owner tools or change owners via settings
+  hd.as(ADMIN);
+  hd.api('saveUser', { email: AGENT2, role: 'ADMIN' });
+  hd.as(AGENT2);
+  assert.equal(hd.api('me').isOwner, false);
+  assert.throws(() => hd.api('systemStatus'), /Only help desk owners/);
+  assert.throws(() => hd.api('grantAccess', { what: 'script' }), /Only help desk owners/);
+  hd.api('saveSettings', { bootstrapAdmins: AGENT2 });
+  hd.as(AGENT2);
+  assert.equal(hd.api('me').isOwner, false);
+});
+
+test('a trigger created under the wrong account does nothing', () => {
+  const hd = fresh();
+  hd.props.set('SCRIPT_ACCOUNT', 'someone-else@beth-tikvah.org');
+  hd.gmail.deliver({ from: ANA, to: MAILBOX, subject: 'x', text: 'y' });
+  assert.deepEqual({ ...hd.ctx.processInbox() }, { skipped: 'wrong account' });
 });
 
 test('email → ticket with auto-assignment, acknowledgement and threading', () => {
@@ -348,6 +407,7 @@ test('script runs in a shared apps account; helpdesk@ receives and sends', () =>
   const APPS = 'apps@beth-tikvah.org';
   const hd = loadHelpdesk({ mailbox: APPS, user: APPS });
   hd.gmail.sendAs = [{ sendAsEmail: APPS, isPrimary: true }];
+  hd.props.set('SCRIPT_ACCOUNT', APPS);
   hd.ctx.setup();
   hd.as(ADMIN);
   let s = hd.api('getSettings');
@@ -381,6 +441,4 @@ test('script runs in a shared apps account; helpdesk@ receives and sends', () =>
   hd.gmail.deliver({ from: MAILBOX, to: MAILBOX, subject: 'loop2', text: 'x' });
   assert.equal(hd.ctx.processInbox().created, 0);
 
-  hd.as(ADMIN);
-  assert.throws(() => hd.api('saveSettings', { helpdeskAddress: 'not an email' }), /valid email/);
 });

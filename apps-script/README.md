@@ -5,8 +5,8 @@ The whole help desk runs inside your Google Workspace. There are no servers to m
 | Piece | Where it lives |
 |---|---|
 | Web app (agent console, requester portal, admin) | Apps Script web app, signed in with Google, limited to beth-tikvah.org |
-| Mailbox | `helpdesk@beth-tikvah.org`, an alias on the apps account that runs the script. Mail to it is checked every minute and replies are sent from it. |
-| Data | A Google Sheet named **Helpdesk Data** in the apps account's Drive (one tab per table) |
+| Mailbox | `helpdesk@beth-tikvah.org`. The script runs in this account, checks its inbox every minute and sends replies from it. |
+| Data | A Google Sheet named **Helpdesk Data** in the helpdesk account's Drive (one tab per table) |
 | Attachments | A Drive folder named **Helpdesk Attachments** in the same account |
 | Chrome extension | `../extension`, force-installed through Google Admin |
 
@@ -40,36 +40,19 @@ The whole help desk runs inside your Google Workspace. There are no servers to m
 
 ## Set it up (about 20 minutes)
 
-The script can run in either of two places:
-- **A shared apps account** that hosts your organization's Apps Script projects. This is what Beth Tikvah uses. helpdesk@ is an **alias** of that account, and the steps below say "the apps account".
-- **The helpdesk@ mailbox itself**, if it's a regular user account. Sign in as helpdesk@ wherever the steps say "the apps account", and set `HELPDESK_ADDRESS` in `Code.js` to `''`.
+The script runs in the **helpdesk@beth-tikvah.org** account. That account owns the code, the data spreadsheet and the triggers, reads its own inbox and sends replies as itself. You only sign in as helpdesk@ for steps 1–3. After that, owners manage everything from their own accounts (see **Owners** below).
 
-You also need a Google Workspace admin for the alias and the Chrome extension.
-
-### 0. Let the apps account receive and send as helpdesk@ (shared account only)
-
-1. **Receive.** In **Google Admin → Directory → Users**, open the apps account and choose **User information → Alternate email addresses (email aliases)**. Add `helpdesk`, and remove it from any other user or group first.
-   - Mail to helpdesk@ then lands in the apps account's inbox.
-   - Forwarding from a separate helpdesk@ mailbox works too.
-2. **Send.** Signed in to Gmail as the apps account, go to **Settings → See all settings → Accounts → Send mail as → Add another email address**.
-   - Enter `Beth Tikvah Congregation Technology Help Desk` and `helpdesk@beth-tikvah.org`, and keep **Treat as an alias** ticked.
-   - Workspace aliases are usually verified right away. If Gmail sends a confirmation email, it arrives in the same inbox.
-3. After setup, **Settings** in the help desk shows a ✓ when the apps account can send as helpdesk@.
-
-**Sharing the account with other apps:**
-- The help desk only picks up mail addressed to helpdesk@ in the To, Cc or Delivered-To headers. It never reads, labels or archives another app's mail.
-- It only sends as helpdesk@.
-- See "Sharing the apps account" below for the few things to check in the other apps.
+You also need a Google Workspace admin for the Chrome extension.
 
 ### 1. Create the Apps Script project
 
-1. In a private/incognito window, sign in to Google as **the apps account**.
+1. In a private/incognito window, sign in to Google as **helpdesk@beth-tikvah.org**.
 2. Go to https://script.google.com and click **New project**. Rename it **Help Desk**.
 3. Add the code. Use either method:
    - **With clasp (recommended, makes updates one command).** On your computer, with Node.js installed:
      ```bash
      npm install -g @google/clasp
-     clasp login                    # sign in as the apps account
+     clasp login                    # sign in as helpdesk@beth-tikvah.org
      cd apps-script
      cp .clasp.json.example .clasp.json
      # paste the Script ID from Project Settings (gear icon) into .clasp.json
@@ -103,7 +86,7 @@ You can run `setup()` again at any time. It only adds what's missing.
 1. Click **Deploy → New deployment**. Under the gear, choose **Web app**.
 2. Fill in the deployment:
    - **Description:** `Help desk`
-   - **Execute as:** **Me** (the apps account)
+   - **Execute as:** **Me** (helpdesk@beth-tikvah.org)
    - **Who has access:** **Anyone within Beth Tikvah Congregation**
 3. Click **Deploy** and copy the **Web app URL**. It looks like `https://script.google.com/a/macros/beth-tikvah.org/s/AKfy…/exec`.
 
@@ -156,21 +139,22 @@ cd apps-script && clasp push
 
 Then in the editor go to **Deploy → Manage deployments**, click ✏️ on your deployment, set **Version: New version** and click **Deploy**. The URL stays the same. Without this step, users keep running the previous version. Triggers always run the latest code.
 
-## Sharing the apps account
+## Owners: manage it without the helpdesk login
 
-Several Apps Script projects can safely share one account, each with its own alias. They don't share code, data, locks or settings. Things to check:
+Owners are top-level admins. `max.thalhammer@beth-tikvah.org` is set in `SETUP_OWNERS` at the top of `Code.js` and is always an owner. Owners see **System (owners)** in the sidebar of the web app. Everything on that page runs as helpdesk@, so you stay signed in as yourself:
 
-- **Other apps' Gmail searches.**
-  - If another app processes the *whole* inbox, for example `in:inbox` or `is:unread` with no address filter, it would also see help desk mail. It might reply to it, or delete it before the help desk picks it up.
-  - Make sure each app searches for its own address, e.g. `to:otherapp@beth-tikvah.org`.
-  - Archiving or marking help desk mail as read is fine; the help desk doesn't depend on either.
-- **Mail sent to both aliases.** The help desk archives and marks read what it processes. If an app relies on `in:inbox` or `is:unread`, turn off **Settings → Archive processed mail** so a message sent to both addresses stays in the inbox.
-- **Mail from the other app to helpdesk@.** It becomes a ticket unless it's marked as automated. That may be what you want, for alerts. Mail from the apps account's own address is always ignored.
-- **Shared daily limits.** These are per account, not per app:
-  - About 2,000 emails a day.
-  - 6 hours of trigger run time a day. The help desk's every-minute check uses roughly an hour.
+- **Status:** which account it runs as, whether mail checking is on, when it last ran.
+- **Run setup / repair:** the same as running `setup()` in the editor. It is safe to run any time.
+- **Pause / resume mail checking.**
+- **Your access:** one click shares the Apps Script project, the data spreadsheet or the attachments folder with you as an editor, so you can open them from your own account.
+- **Owners:** add or remove other owners. Owners are always admins. Nobody can remove themselves, and `SETUP_OWNERS` can't be removed here.
 
-  For a congregation this leaves plenty of room. If another app is heavy, keep an eye on **Executions** in the Apps Script dashboard.
+Plain admins (set on the Users page) manage tickets, rules, teams and settings, but not the System page.
+
+**Editing the code from your account.** After sharing the project with yourself, you can edit and save the code. To make changes live, use **Deploy → Manage deployments → edit → New version** on the existing deployment. It keeps running as helpdesk@.
+- Don't create a *new* deployment, and don't run `setup()` from the editor while signed in as yourself. Either would run as you.
+- The code guards against this. `setup()` refuses to run as anyone but helpdesk@, and a trigger created under the wrong account does nothing.
+- Use **Run setup / repair** on the System page instead.
 
 ## Day-to-day notes
 

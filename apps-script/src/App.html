@@ -178,6 +178,7 @@
         nav += item('admin-settings', {}, 'Settings', r.page === 'admin-settings');
         nav += item('admin-mail', {}, 'Mail log', r.page === 'admin-mail');
       }
+      if (S.boot.me.isOwner) nav += item('admin-system', {}, 'System (owners)', r.page === 'admin-system');
     }
     return (
       '<div class="shell"><aside class="sidebar"><div class="brand"><div class="brand-mark">✓</div>' + esc(me.helpdeskName) + '</div>' + nav +
@@ -773,7 +774,7 @@
         .map(
           (u) =>
             '<tr><td>' + esc(u.name) + '</td><td class="muted">' + esc(u.email) + '</td><td>' +
-            (admin && !u.bootstrap ? '<select data-role="' + esc(u.email) + '" style="width:auto">' + opts(roleOpts, u.role) + '</select>' : esc(label(u.role)) + (u.bootstrap ? ' <span class="muted small">(setup admin)</span>' : '')) + '</td><td>' +
+            (admin && !u.bootstrap ? '<select data-role="' + esc(u.email) + '" style="width:auto">' + opts(roleOpts, u.role) + '</select>' : esc(label(u.role)) + (u.bootstrap ? ' <span class="muted small">(owner)</span>' : '')) + '</td><td>' +
             (u.role !== 'REQUESTER' ? '<input type="checkbox" data-avail="' + esc(u.email) + '"' + (u.available ? ' checked' : '') + (admin || u.email === S.boot.me.email ? '' : ' disabled') + '>' : '') + '</td><td>' +
             '<input type="checkbox" data-active="' + esc(u.email) + '"' + (u.active ? ' checked' : '') + (admin && !u.bootstrap ? '' : ' disabled') + '></td><td class="muted">' + u.openTickets + '</td></tr>',
         )
@@ -898,7 +899,7 @@
     main.innerHTML =
       '<h1>Settings</h1><form id="settings" class="stack" style="max-width:760px">' +
       '<div class="card stack"><h2>General</h2><div class="grid2"><label class="field">Help desk name<input name="helpdeskName" value="' + esc(s.helpdeskName) + '"></label><label class="field">Email “from” name<input name="mailFromName" value="' + esc(s.mailFromName) + '"></label></div>' +
-      '<label class="field">Help desk email address<input name="helpdeskAddress" type="email" value="' + esc(s.helpdeskAddress) + '" placeholder="' + esc(s.scriptAccount) + '"></label>' + sendAsNote(s) +
+      '<label class="field">Help desk email address<input value="' + esc(s.mailbox) + '" disabled></label>' + sendAsNote(s) +
       '<label class="field">Link used in emails<input name="webAppUrl" value="' + esc(s.webAppUrl) + '" placeholder="' + esc(s.deploymentUrl) + '"></label><div class="hint">Leave blank to use this deployment’s URL. Set it if you put the help desk behind a nicer address (e.g. a Google Sites page or a redirect from helpdesk.beth-tikvah.org).</div>' +
       '<label class="field">Default team (when no rule assigns one)<select name="defaultTeamId">' + opts(B.teams.map((t) => ({ value: t.id, label: t.name })), s.defaultTeamId, 'None') + '</select></label></div>' +
       '<div class="card stack"><h2>Email</h2><label class="field">Only accept new email tickets from these domains (blank = anyone)<input name="allowedDomains" value="' + esc(s.allowedDomains.join(', ')) + '" placeholder="beth-tikvah.org"></label>' +
@@ -908,7 +909,7 @@
       '<label class="check"><input type="checkbox" name="archiveProcessedMail"' + (s.archiveProcessedMail ? ' checked' : '') + '> Archive processed mail out of the inbox (it stays under the “' + esc(s.processedLabel) + '” label)</label>' +
       '<label class="field">Ignore mail received before (yyyy/mm/dd)<input name="mailStartDate" value="' + esc(s.mailStartDate) + '" placeholder="2026/12/24" style="max-width:160px"></label>' +
       '<label class="field">Auto-close resolved tickets after (days, 0 = never)<input name="autoCloseDays" inputmode="numeric" value="' + s.autoCloseDays + '" style="max-width:120px"></label>' +
-      '<label class="field">Always-admin emails<input name="bootstrapAdmins" value="' + esc(s.bootstrapAdmins.join(', ')) + '"></label></div>' +
+      '</div>' +
       '<div class="card"><h2>SLA targets (hours)</h2><table class="list"><thead><tr><th>Priority</th><th>First response</th><th>Resolution</th></tr></thead><tbody>' + sla + '</tbody></table><div class="hint" style="margin-top:6px">Calendar hours. 0 = no target. Overdue tickets are flagged and the assignee (or team) gets one reminder email.</div></div>' +
       '<div><button class="btn primary" type="submit">Save settings</button></div></form>';
     $('#settings').onsubmit = async (e) => {
@@ -925,8 +926,6 @@
         notifyAgentsOnNew: f.notifyAgentsOnNew.checked,
         archiveProcessedMail: f.archiveProcessedMail.checked,
         autoCloseDays: f.autoCloseDays.value,
-        bootstrapAdmins: f.bootstrapAdmins.value,
-        helpdeskAddress: f.helpdeskAddress.value.trim(),
         mailStartDate: f.mailStartDate.value.trim(),
         sla: {},
       };
@@ -943,6 +942,78 @@
       }
     };
   };
+
+  PAGES['admin-system'] = async (main, r, current) => {
+    if (!S.boot.me.isOwner) return PAGES.notfound(main);
+    const st = await call('systemStatus');
+    if (!current()) return;
+    drawSystem(main, st);
+  };
+
+  function drawSystem(main, st) {
+    const ok = (b, yes, no) => (b ? '<span class="badge s-RESOLVED">' + esc(yes) + '</span>' : '<span class="badge s-OPEN">' + esc(no) + '</span>');
+    const last = st.lastInboxRun;
+    const wrongAccount = st.expectedAccount && st.scriptAccount !== String(st.expectedAccount).toLowerCase();
+    main.innerHTML =
+      '<h1>System</h1><p class="muted">Owners are top-level admins. Everything on this page runs as <strong>' + esc(st.scriptAccount) + '</strong>, so you never need to sign in to that account.</p>' +
+      (wrongAccount ? '<div class="error" style="margin-bottom:12px">This deployment runs as ' + esc(st.scriptAccount) + ' but the help desk account is ' + esc(st.expectedAccount) + '. Redeploy it as ' + esc(st.expectedAccount) + '.</div>' : '') +
+      '<div class="grid2"><div class="card props"><h2>Status</h2><dl>' +
+      '<dt>Runs as</dt><dd>' + esc(st.scriptAccount) + '</dd>' +
+      '<dt>Help desk email</dt><dd>' + esc(st.mailbox) + (st.sendAsStatus === 'self' || st.sendAsStatus === 'accepted' ? '' : ' <span class="overdue small">can’t send as this address</span>') + '</dd>' +
+      '<dt>Mail check</dt><dd>' + ok(st.mailChecking, 'Every minute', st.mailPaused ? 'Paused' : 'Not running') + '</dd>' +
+      '<dt>Last check</dt><dd>' + (last ? esc(ago(last.at)) + ' · ' + last.summary.processed + ' processed' : '—') + '</dd>' +
+      '<dt>Maintenance</dt><dd>' + ok(st.maintenance, 'Hourly', 'Not running') + '</dd>' +
+      '<dt>Tickets</dt><dd>' + st.ticketCount + '</dd></dl>' +
+      '<div class="row" style="margin-top:12px"><button class="btn primary sm" id="repair">Run setup / repair</button>' +
+      (st.mailChecking ? '<button class="btn sm" id="pause">Pause mail checking</button>' : '<button class="btn sm" id="resume">Resume mail checking</button>') + '</div>' +
+      '<div class="hint" style="margin-top:6px">Setup / repair is safe to run any time: it adds missing sheets, labels and triggers and never deletes data.</div></div>' +
+      '<div class="card stack"><h2>Your access</h2><p class="muted" style="margin:0">Give yourself (' + esc(S.boot.me.email) + ') edit access so you can work on these from your own account.</p>' +
+      '<div class="row"><button class="btn sm" data-grant="script">Edit the Apps Script code</button>' + (st.scriptUrl ? '<a class="btn sm" href="' + esc(st.scriptUrl) + '" target="_blank" rel="noopener">Open ↗</a>' : '') + '</div>' +
+      '<div class="row"><button class="btn sm" data-grant="data">Edit the data spreadsheet</button>' + (st.spreadsheetUrl ? '<a class="btn sm" href="' + esc(st.spreadsheetUrl) + '" target="_blank" rel="noopener">Open ↗</a>' : '') + '</div>' +
+      '<div class="row"><button class="btn sm" data-grant="attachments">Open the attachments folder</button>' + (st.folderUrl ? '<a class="btn sm" href="' + esc(st.folderUrl) + '" target="_blank" rel="noopener">Open ↗</a>' : '') + '</div>' +
+      '<div class="hint">In the code editor, don’t run setup() or create deployments while signed in as yourself; they would run as you instead of ' + esc(st.expectedAccount || st.scriptAccount) + '. Use the buttons on this page instead.</div></div></div>' +
+      '<form class="card stack" id="owners" style="margin-top:16px;max-width:760px"><h2>Owners</h2><label class="field">Owner emails, one per line<textarea name="owners" rows="4">' + esc(st.owners.join('\n')) + '</textarea></label>' +
+      '<div class="hint">Owners are always admins and can use this page. ' + esc(st.setupOwners.join(', ')) + ' is set in the code and always stays an owner. You can’t remove yourself.</div><div><button class="btn primary" type="submit">Save owners</button></div></form>';
+    const act = async (btn, method, args, msg) => {
+      const done = busy(btn, 'Working…');
+      try {
+        drawSystem(main, await call(method, args));
+        toast(msg);
+      } catch (e) {
+        fail(e);
+        done();
+      }
+    };
+    $('#repair').onclick = (e) => act(e.target, 'repairSetup', {}, 'Setup checked');
+    if ($('#pause')) $('#pause').onclick = (e) => confirm('Stop turning new email into tickets until you resume?') && act(e.target, 'setMailProcessing', { on: false }, 'Mail checking paused');
+    if ($('#resume')) $('#resume').onclick = (e) => act(e.target, 'setMailProcessing', { on: true }, 'Mail checking resumed');
+    $$('[data-grant]').forEach(
+      (b) =>
+        (b.onclick = async () => {
+          const done = busy(b, 'Sharing…');
+          try {
+            await call('grantAccess', { what: b.dataset.grant });
+            toast('Done. You now have edit access; use Open ↗');
+          } catch (e) {
+            fail(e);
+          } finally {
+            done();
+          }
+        }),
+    );
+    $('#owners').onsubmit = async (e) => {
+      e.preventDefault();
+      const done = busy($('button[type=submit]', e.target));
+      try {
+        drawSystem(main, await call('saveOwners', { owners: e.target.owners.value }));
+        await refreshBoot();
+        toast('Owners saved');
+      } catch (err) {
+        fail(err);
+        done();
+      }
+    };
+  }
 
   PAGES['admin-mail'] = async (main, r, current) => {
     const rows = await call('mailLog', { status: r.status || '' });
