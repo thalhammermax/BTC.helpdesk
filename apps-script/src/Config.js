@@ -55,6 +55,8 @@ const Settings = {
       msGoogleAppId: '',
       // never reset from the help desk (on top of owners and anyone with an Entra admin role)
       msProtected: [],
+      gProtectedGroups: [],
+      gProtectedOUs: [],
       pwpushEnabled: true,
       pwpushUrl: 'https://pwpush.com',
       pwpushDays: 2,
@@ -108,6 +110,12 @@ const Settings = {
     next.pwpushEnabled = next.pwpushEnabled !== false;
     next.msEnabled = !!next.msEnabled;
     next.msProtected = Rules.parseList(next.msProtected).map((x) => x.toLowerCase());
+    next.gProtectedGroups = Rules.parseList(next.gProtectedGroups).map((x) => x.toLowerCase());
+    for (const x of next.gProtectedGroups) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)) throw new Error('Off-limits groups take group email addresses: ' + x);
+    next.gProtectedOUs = (Array.isArray(next.gProtectedOUs) ? next.gProtectedOUs : String(next.gProtectedOUs || '').split(/\n/))
+      .map((x) => String(x).trim().replace(/(.)\/+$/, '$1'))
+      .filter(Boolean);
+    for (const x of next.gProtectedOUs) if (x.charAt(0) !== '/') throw new Error('Off-limits OUs are paths starting with /, e.g. /Admins: ' + x);
     const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     for (const k of ['msTenantId', 'msClientId', 'msGroupId', 'msGoogleAppId', 'msDomain']) next[k] = String(next[k] || '').trim();
     next.msDomain = next.msDomain.toLowerCase().replace(/^@/, '');

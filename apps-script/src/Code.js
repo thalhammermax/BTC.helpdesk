@@ -399,3 +399,16 @@ function authorizeGoogleDirectory() {
   const n = ((r && r.people) || []).length;
   console.log(n ? 'OK: the help desk can search your Google Workspace directory (' + n + ' sample results).' : 'Authorized, but the directory returned nobody. Check Directory → Directory settings → Sharing settings in the Google Admin console.');
 }
+
+/**
+ * Run once from the Apps Script editor (as helpdesk@) after the reactivation feature was added and helpdesk@
+ * was given its limited Google admin role: approves the permission and checks the role works.
+ */
+function authorizeGoogleAdmin() {
+  try {
+    const r = AdminDirectory.Users.list({ customer: 'my_customer', maxResults: 1, projection: 'basic', viewType: 'admin_view' });
+    console.log('OK: helpdesk@ can read Google Workspace users (' + (((r && r.users) || []).length ? 'found users' : 'no users returned') + '). Reactivate is ready.');
+  } catch (e) {
+    console.log('Authorized, but Google refused: ' + e.message + ' — check that helpdesk@ has the help desk admin role in the Google Admin console (Account → Admin roles).');
+  }
+}

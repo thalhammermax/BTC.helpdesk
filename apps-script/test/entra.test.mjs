@@ -456,3 +456,137 @@ test('Google Workspace is searched too: Google-only people can get a Microsoft a
   assert.match(m2.googleError, /contact sharing/);
   assert.deepEqual(m2.googleOnly, []);
 });
+
+test('reactivate: blocked Microsoft sign-in and suspended Google accounts, with the same safeguard as resets', () => {
+  const { hd, g, t } = setup();
+  g.users.splice(0, g.users.length);
+  g.users.push(
+    { id: 'u91', displayName: 'Noa Katz', surname: 'Katz', userPrincipalName: 'noa.katz@beth-tikvah.org', accountEnabled: false, otherMails: [] },
+    { id: 'uadmin', displayName: 'Boss Katz', surname: 'Katz', userPrincipalName: 'boss@beth-tikvah.org', accountEnabled: false, otherMails: [] }
+  );
+  const gusers = {
+    'noa.katz@beth-tikvah.org': { primaryEmail: 'noa.katz@beth-tikvah.org', name: { fullName: 'Noa Katz', familyName: 'Katz' }, suspended: true },
+    'boss@beth-tikvah.org': { primaryEmail: 'boss@beth-tikvah.org', name: { fullName: 'Boss Katz', familyName: 'Katz' }, suspended: true },
+    'gadmin@beth-tikvah.org': { primaryEmail: 'gadmin@beth-tikvah.org', name: { fullName: 'G Admin Katz', familyName: 'Katz' }, suspended: true, isAdmin: true },
+    'nkatz@beth-tikvah.org': { primaryEmail: 'nkatz@beth-tikvah.org', name: { fullName: 'Noa Katz', familyName: 'Katz' }, suspended: true },
+  };
+  const updates = [];
+  let allowed = false;
+  hd.ctx.People = { People: { searchDirectoryPeople: () => ({ people: [] }) } }; // suspended people are hidden from the directory
+  hd.ctx.AdminDirectory = {
+    Users: {
+      list: (o) => {
+        if (!allowed) throw new Error('Not Authorized to access this resource/api');
+        const fam = (String(o.query || '').match(/familyName:'([^']+)'/) || [])[1];
+        return { users: Object.values(gusers).filter((u) => !fam || u.name.familyName === fam) };
+      },
+      get: (email) => {
+        if (!gusers[email]) throw new Error('Resource Not Found: userKey');
+        return gusers[email];
+      },
+      update: (body, email) => {
+        updates.push([email, body.suspended]);
+        gusers[email].suspended = body.suspended;
+        return gusers[email];
+      },
+    },
+  };
+  // no admin role yet: Google suspensions can't be read or changed, with a clear message
+  assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org', google: true }), /Google admin role/);
+  allowed = true;
+  hd.g('Entra._gaAvail = null');
+
+  const m = hd.api('entraMatches', { ticketId: t.id });
+  const noa = m.candidates.find((x) => x.upn === 'noa.katz@beth-tikvah.org');
+  assert.equal(noa.enabled, false);
+  assert.equal(noa.inGoogle, true);
+  assert.equal(noa.googleSuspended, true);
+  const nk = m.googleOnly.find((x) => x.email === 'nkatz@beth-tikvah.org');
+  assert.ok(nk && nk.suspended, 'suspended Google-only people are found through the admin search');
+
+  // link + reactivate both
+  hd.api('entraLink', { ticketId: t.id, userId: 'u91' });
+  assert.deepEqual(hd.api('entraStatus', { ticketId: t.id }), { microsoft: { enabled: false }, google: { exists: true, suspended: true, archived: false } });
+  const r = hd.api('entraReactivate', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org', microsoft: true, google: true });
+  assert.deepEqual(r, { microsoft: true, google: true });
+  assert.deepEqual(g.patched, { id: 'u91', body: { accountEnabled: true } });
+  assert.deepEqual(updates, [['noa.katz@beth-tikvah.org', false]]);
+  assert.ok(hd.api('getTicket', { id: t.id }).events.some((e) => e.type === 'account_reactivated'));
+
+  // safeguard: Microsoft admins (either side), Google admins
+  assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'boss@beth-tikvah.org', microsoft: true }), /won’t turn sign-in back on .* Global Administrator/);
+  assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'boss@beth-tikvah.org', google: true }), /won’t unsuspend the Google account .* Global Administrator/);
+  assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', google: true }), /Google admin account/);
+  assert.equal(updates.length, 1);
+  // requesters can't
+  hd.as(VP);
+  assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'nkatz@beth-tikvah.org', google: true }));
+});
+
+test('Google groups and OU: view, add, remove, move — with off-limits groups/OUs and admins refused', () => {
+  const { hd, g, t } = setup();
+  g.users.splice(0, g.users.length);
+  g.users.push({ id: 'u95', displayName: 'Noa Katz', userPrincipalName: 'noa.katz@beth-tikvah.org', otherMails: [] }, { id: 'uadmin', displayName: 'Boss', userPrincipalName: 'boss@beth-tikvah.org', otherMails: [] });
+  const gu = {
+    'noa.katz@beth-tikvah.org': { primaryEmail: 'noa.katz@beth-tikvah.org', name: { fullName: 'Noa Katz' }, orgUnitPath: '/Staff' },
+    'boss@beth-tikvah.org': { primaryEmail: 'boss@beth-tikvah.org', name: { fullName: 'Boss' }, orgUnitPath: '/Staff' },
+    'gadmin@beth-tikvah.org': { primaryEmail: 'gadmin@beth-tikvah.org', name: { fullName: 'G Admin' }, orgUnitPath: '/Staff', isAdmin: true },
+    'it@beth-tikvah.org': { primaryEmail: 'it@beth-tikvah.org', name: { fullName: 'IT' }, orgUnitPath: '/Admins/IT' },
+  };
+  const groups = { 'staff@beth-tikvah.org': ['noa.katz@beth-tikvah.org'], 'admins@beth-tikvah.org': ['noa.katz@beth-tikvah.org'], 'teachers@beth-tikvah.org': [] };
+  hd.ctx.AdminDirectory = {
+    Users: {
+      list: () => ({ users: [] }),
+      get: (e) => {
+        if (!gu[e]) throw new Error('Resource Not Found: userKey');
+        return gu[e];
+      },
+      update: (b, e) => Object.assign(gu[e], b),
+    },
+    Groups: {
+      list: (o) => ({ groups: Object.keys(groups).filter((k) => !o.userKey || groups[k].includes(o.userKey)).map((k) => ({ email: k, name: k.split('@')[0] })) }),
+    },
+    Members: {
+      insert: (m, gk) => {
+        if (groups[gk].includes(m.email)) throw new Error('Member already exists.');
+        groups[gk].push(m.email);
+      },
+      remove: (gk, mk) => (groups[gk] = groups[gk].filter((x) => x !== mk)),
+    },
+    Orgunits: { list: () => ({ organizationUnits: [{ orgUnitPath: '/Staff' }, { orgUnitPath: '/Volunteers' }, { orgUnitPath: '/Admins' }, { orgUnitPath: '/Admins/IT' }] }) },
+  };
+  hd.as(ADMIN);
+  assert.throws(() => hd.api('saveSettings', { gProtectedOUs: 'Admins' }), /starting with \//);
+  hd.api('saveSettings', { gProtectedGroups: 'admins@beth-tikvah.org', gProtectedOUs: '/Admins/' });
+  hd.as(AGENT);
+  const em = 'noa.katz@beth-tikvah.org';
+  let p = hd.api('googleProfile', { ticketId: t.id, email: em });
+  assert.equal(p.orgUnitPath, '/Staff');
+  assert.deepEqual(p.groups.map((x) => [x.email, x.locked]), [['admins@beth-tikvah.org', true], ['staff@beth-tikvah.org', false]]);
+  assert.deepEqual(p.addable.map((x) => x.email), ['teachers@beth-tikvah.org']);
+  assert.deepEqual(p.orgUnits.filter((o) => o.locked).map((o) => o.path), ['/Admins', '/Admins/IT']);
+
+  p = hd.api('googleAddGroup', { ticketId: t.id, email: em, group: 'teachers@beth-tikvah.org' });
+  assert.ok(groups['teachers@beth-tikvah.org'].includes(em));
+  p = hd.api('googleRemoveGroup', { ticketId: t.id, email: em, group: 'staff@beth-tikvah.org' });
+  assert.ok(!groups['staff@beth-tikvah.org'].includes(em));
+  p = hd.api('googleMoveOU', { ticketId: t.id, email: em, path: '/Volunteers' });
+  assert.equal(gu[em].orgUnitPath, '/Volunteers');
+  assert.equal(p.orgUnitPath, '/Volunteers');
+  const types = hd.api('getTicket', { id: t.id }).events.map((e) => e.type);
+  assert.ok(['google_group_added', 'google_group_removed', 'google_ou_moved'].every((x) => types.includes(x)));
+
+  // guardrails
+  assert.throws(() => hd.api('googleRemoveGroup', { ticketId: t.id, email: em, group: 'admins@beth-tikvah.org' }), /off-limits/);
+  assert.throws(() => hd.api('googleAddGroup', { ticketId: t.id, email: em, group: 'admins@beth-tikvah.org' }), /off-limits/);
+  assert.throws(() => hd.api('googleMoveOU', { ticketId: t.id, email: em, path: '/Admins/IT' }), /off-limits/);
+  assert.throws(() => hd.api('googleMoveOU', { ticketId: t.id, email: 'it@beth-tikvah.org', path: '/Staff' }), /off-limits/);
+  assert.throws(() => hd.api('googleAddGroup', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', group: 'teachers@beth-tikvah.org' }), /Google admin account/);
+  assert.throws(() => hd.api('googleMoveOU', { ticketId: t.id, email: 'boss@beth-tikvah.org', path: '/Volunteers' }), /Global Administrator/);
+  assert.equal(gu['boss@beth-tikvah.org'].orgUnitPath, '/Staff');
+  // viewing an admin is fine (read only)
+  assert.equal(hd.api('googleProfile', { ticketId: t.id, email: 'gadmin@beth-tikvah.org' }).isAdmin, true);
+  // requesters can't
+  hd.as(VP);
+  assert.throws(() => hd.api('googleProfile', { ticketId: t.id, email: em }));
+});

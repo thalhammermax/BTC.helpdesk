@@ -24,12 +24,25 @@ hd.ctx.People = { People: { searchDirectoryPeople: (o) => {
   const hit = gDir.filter((p) => p.email === q || q.split(' ').every((w) => p.name.toLowerCase().includes(w)));
   return { people: hit.map((p) => ({ names: [{ displayName: p.name }], emailAddresses: [{ value: p.email, metadata: { primary: true } }] })) };
 } } };
+// Pretend Google Admin (helpdesk@ has its limited role): Ari and nkatz are suspended.
+const gAdm = { 'ari.katz@beth-tikvah.org': { primaryEmail: 'ari.katz@beth-tikvah.org', name: { fullName: 'Ari Katz', familyName: 'Katz' }, suspended: true }, 'nkatz@beth-tikvah.org': { primaryEmail: 'nkatz@beth-tikvah.org', name: { fullName: 'Noa Katz', familyName: 'Katz' }, suspended: true } };
+hd.ctx.AdminDirectory = { Users: {
+  list: (o) => ({ users: Object.values(gAdm).filter((u) => !/familyName/.test(o.query || '') || String(o.query).includes(u.name.familyName)) }),
+  get: (e) => { if (!gAdm[e]) throw new Error('Resource Not Found: userKey'); return gAdm[e]; },
+  update: (b, e) => Object.assign(gAdm[e], b),
+}, Groups: { list: (o) => ({ groups: Object.keys(gGroups).filter((k) => !o.userKey || gGroups[k].includes(o.userKey)).map((k) => ({ email: k, name: k.split('@')[0].replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) })) }) },
+  Members: { insert: (m, g) => gGroups[g].push(m.email), remove: (g, m) => (gGroups[g] = gGroups[g].filter((x) => x !== m)) },
+  Orgunits: { list: () => ({ organizationUnits: ['/Staff', '/Board', '/Volunteers', '/Admins'].map((p) => ({ orgUnitPath: p })) }) },
+};
+gAdm['ari.katz@beth-tikvah.org'].orgUnitPath = '/Board';
+const gGroups = { 'board@beth-tikvah.org': ['ari.katz@beth-tikvah.org'], 'all-staff@beth-tikvah.org': ['ari.katz@beth-tikvah.org'], 'religious-school@beth-tikvah.org': [], 'admins@beth-tikvah.org': [] };
 hd.ctx.UrlFetchApp = {
   fetch: (url, opts) => {
     const path = decodeURIComponent(String(url).replace('https://graph.microsoft.com/v1.0', ''));
     const method = String((opts && opts.method) || 'get').toLowerCase();
     let m;
     if (/login\.microsoftonline/.test(url)) return ok(200, { access_token: 'tok', expires_in: 3600 });
+    if (/^\/roleManagement\/|transitiveMemberOf/.test(path)) return ok(200, { value: [] });
     const dir = [
             { id: 'd2', displayName: 'Ari Katz', surname: 'Katz', userPrincipalName: 'ari.katz@beth-tikvah.org', jobTitle: 'Board member', accountEnabled: true, createdDateTime: '2021-02-01T12:00:00Z' },
     ];

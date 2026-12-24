@@ -22,6 +22,12 @@ const Api = {
     entraProvision: 'staff',
     entraLookup: 'staff',
     entraMatches: 'staff',
+    entraStatus: 'staff',
+    googleProfile: 'staff',
+    googleAddGroup: 'staff',
+    googleRemoveGroup: 'staff',
+    googleMoveOU: 'staff',
+    entraReactivate: 'staff',
     entraLink: 'staff',
     entraUnlink: 'staff',
     entraResetPassword: 'staff',
@@ -71,7 +77,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink', 'entraReactivate', 'googleAddGroup', 'googleRemoveGroup', 'googleMoveOU'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -186,7 +192,7 @@ const Api = {
         defaultTeamId: staff ? Settings.get().defaultTeamId : '',
         requestTypes: Forms.available(user).map((t) => ({ id: t.id, name: t.name, description: t.description, icon: t.icon })),
         sos: staff && Settings.get().sosEnabled ? { url: Settings.get().sosUrl, message: Settings.get().sosMessage || HD.SOS_MESSAGE } : null,
-        entra: staff ? { ready: Entra.config().ready, google: !!Entra.config().googleAppId } : null,
+        entra: staff ? { ready: Entra.config().ready, google: !!Entra.config().googleAppId, googleAdmin: typeof AdminDirectory !== 'undefined' } : null,
         pwpush: staff ? (({ enabled, url, days, views }) => ({ enabled, url, days, views }))(PwPush.config()) : null,
       };
     },
@@ -720,6 +726,24 @@ const Api = {
     /** Not under the write lock: it waits on Microsoft, and takes the lock itself only to record the result. */
     entraProvision(user, a) {
       return Entra.provision(user, a);
+    },
+    googleProfile(user, a) {
+      return Workspace.profile(user, a);
+    },
+    googleAddGroup(user, a) {
+      return Workspace.addGroup(user, a);
+    },
+    googleRemoveGroup(user, a) {
+      return Workspace.removeGroup(user, a);
+    },
+    googleMoveOU(user, a) {
+      return Workspace.moveOU(user, a);
+    },
+    entraStatus(user, a) {
+      return Entra.status(user, a);
+    },
+    entraReactivate(user, a) {
+      return Entra.reactivate(user, a);
     },
     entraMatches(user, a) {
       return Entra.matches(user, a);

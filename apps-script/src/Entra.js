@@ -329,8 +329,15 @@ const Entra = {
     const googleOnly = [];
     if (gd.people) {
       const inGoogle = {};
-      gd.people.forEach((x) => (inGoogle[x.email] = true));
-      list.forEach((x) => (x.inGoogle = !!inGoogle[String(x.upn).toLowerCase()]));
+      gd.people.forEach((x) => (inGoogle[x.email] = x));
+      list.forEach((x) => {
+        const e = String(x.upn).toLowerCase();
+        const ga = Entra.googleAdminUser(e);
+        if (ga.available) {
+          x.inGoogle = ga.exists;
+          x.googleSuspended = ga.exists && ga.suspended;
+        } else x.inGoogle = !!inGoogle[e];
+      });
       const known = {};
       Object.keys(found).forEach((id) => {
         const u = found[id].user;
@@ -352,6 +359,7 @@ const Entra = {
           strong: !!(nameHit || x.viaEmail),
           canCreate: domain === String(c.domain).toLowerCase(),
           local: x.email.split('@')[0],
+          suspended: !!x.suspended,
         });
       }
       googleOnly.sort((a2, b2) => (b2.strong ? 1 : 0) - (a2.strong ? 1 : 0));
@@ -365,12 +373,14 @@ const Entra = {
         group = '';
       }
     }
-    return { name: [first, last].filter(Boolean).join(' '), candidates: list, googleOnly: googleOnly.slice(0, 6), googleError: gd.error || '', group, google: !!c.googleAppId };
+    return { name: [first, last].filter(Boolean).join(' '), candidates: list, googleOnly: googleOnly.slice(0, 6), googleError: gd.error || '', googleAdmin: Entra.googleAdminAvailable(), group, google: !!c.googleAppId };
   },
 
   /** The name on the Google Workspace account with this exact address, or '' (also '' when Google can't be searched). */
   googleHas(email) {
     const e = String(email || '').toLowerCase();
+    const ga = Entra.googleAdminUser(e);
+    if (ga.available) return ga.exists ? ga.name : '';
     const r = Entra.googleDirectory(e, '', '');
     const hit = (r.people || []).find((x) => x.email === e || (x.emails || []).indexOf(e) >= 0);
     return hit ? hit.name : '';
@@ -404,7 +414,112 @@ const Entra = {
     search(fullName, false);
     if (lastName && lastName !== fullName) search(lastName, false);
     if (personalEmail) search(personalEmail, true);
+    if (lastName && Entra.googleAdminAvailable()) {
+      try {
+        const r = AdminDirectory.Users.list({ customer: 'my_customer', query: "familyName:'" + String(lastName).replace(/'/g, '') + "'", maxResults: 50, projection: 'basic', viewType: 'admin_view' });
+        for (const u of (r && r.users) || []) {
+          const email = String(u.primaryEmail || '').toLowerCase();
+          if (!email) continue;
+          out[email] = out[email] || { email, name: (u.name && u.name.fullName) || email, emails: [email].concat((u.aliases || []).map((x) => String(x).toLowerCase())), viaEmail: false };
+          out[email].suspended = !!u.suspended;
+        }
+      } catch (e) {
+        // People results are still used
+      }
+    }
     return { people: error && !Object.keys(out).length ? null : Object.keys(out).map((k) => out[k]), error };
+  },
+
+  /** True when helpdesk@ can use the Google Admin SDK (it has the limited admin role). Checked once per run. */
+  googleAdminAvailable() {
+    if (Entra._gaAvail != null) return Entra._gaAvail;
+    if (typeof AdminDirectory === 'undefined' || !AdminDirectory.Users) return (Entra._gaAvail = false);
+    try {
+      AdminDirectory.Users.list({ customer: 'my_customer', maxResults: 1, projection: 'basic', viewType: 'admin_view' });
+      Entra._gaAvail = true;
+    } catch (e) {
+      Entra._gaAvail = false;
+    }
+    return Entra._gaAvail;
+  },
+
+  /** A Google Workspace account's status via the Admin SDK. available:false when helpdesk@ has no admin role. */
+  googleAdminUser(email) {
+    if (!Entra.googleAdminAvailable()) return { available: false, error: 'helpdesk@ needs its Google admin role (see Settings → Microsoft accounts) to check or change Google suspensions.' };
+    try {
+      const u = AdminDirectory.Users.get(email, { projection: 'basic', viewType: 'admin_view' });
+      return {
+        available: true,
+        exists: true,
+        email: String(u.primaryEmail || email).toLowerCase(),
+        name: (u.name && u.name.fullName) || u.primaryEmail,
+        suspended: !!u.suspended,
+        reason: u.suspensionReason || '',
+        archived: !!u.archived,
+        isAdmin: !!(u.isAdmin || u.isDelegatedAdmin),
+      };
+    } catch (e) {
+      if (/not found|Resource Not Found|404/i.test(String(e.message))) return { available: true, exists: false };
+      return { available: false, error: 'Couldn’t read the Google account: ' + e.message };
+    }
+  },
+
+  /** Current Microsoft and Google status of the account on this ticket (for the Accounts card). */
+  status(user, a) {
+    const st = Entra.state(a.ticketId);
+    if (!st) return { microsoft: null, google: null };
+    const u = Entra.findUser(st.upn);
+    const ga = Entra.googleAdminUser(st.upn);
+    return {
+      microsoft: u ? { enabled: u.accountEnabled !== false } : { missing: true },
+      google: ga.available ? (ga.exists ? { exists: true, suspended: ga.suspended, archived: ga.archived } : { exists: false }) : { unknown: true, error: ga.error },
+    };
+  },
+
+  /**
+   * Turn Microsoft sign-in back on and/or unsuspend the Google account. Same safeguard as resets:
+   * admin, owner and protected accounts are refused, and the check fails closed.
+   */
+  reactivate(user, a) {
+    const email = String(a.email || '').trim().toLowerCase();
+    if (!email) throw new Error('Which account?');
+    const ticket = a.ticketId ? Tickets.get(a.ticketId) : null;
+    const done = { microsoft: false, google: false };
+    const u = Entra.findUser(email);
+    if (a.microsoft) {
+      if (!u) throw new Error('No Microsoft account found for ' + email + '.');
+      if (u.onPremisesSyncEnabled) throw new Error(u.userPrincipalName + ' is synced from on-premises Active Directory; enable it there.');
+      Entra.assertResettable(u, 'turn sign-in back on');
+      if (u.accountEnabled === false) {
+        try {
+          Entra.graph('patch', '/users/' + encodeURIComponent(u.id), { accountEnabled: true });
+        } catch (e) {
+          if (e.code === 403) throw Entra.denied('turn sign-in back on', 'User.ReadWrite.All', e, u.userPrincipalName);
+          throw e;
+        }
+      }
+      done.microsoft = true;
+    }
+    if (a.google) {
+      const ga = Entra.googleAdminUser(email);
+      if (!ga.available) throw new Error(ga.error);
+      if (!ga.exists) throw new Error('No Google Workspace account found for ' + email + '.');
+      if (ga.isAdmin) throw new Error('The help desk won’t unsuspend ' + ga.email + ': it’s a Google admin account. Do it in the Google Admin console.');
+      if (ga.archived) throw new Error(ga.email + ' is archived in Google, not suspended. Restore it in the Google Admin console (it needs a license).');
+      // the Microsoft safeguard covers the same person when they have a Microsoft account; otherwise the owner/protected lists
+      const ms = u || Entra.findUser(ga.email);
+      if (ms) Entra.assertResettable(ms, 'unsuspend the Google account');
+      else {
+        const s = Settings.get();
+        const listed = (s.bootstrapAdmins || []).concat(s.msProtected || []).map((x) => String(x).toLowerCase());
+        if (listed.indexOf(ga.email) >= 0 || listed.indexOf(email) >= 0) throw new Error('The help desk won’t unsuspend ' + ga.email + ': it’s a protected account.');
+      }
+      if (ga.suspended) AdminDirectory.Users.update({ suspended: false }, ga.email);
+      done.google = true;
+    }
+    if (!done.microsoft && !done.google) throw new Error('Nothing to reactivate.');
+    if (ticket) Tickets.logEvent(ticket.id, user.email, 'account_reactivated', { email, microsoft: done.microsoft, google: done.google });
+    return done;
   },
 
   /** "This is them": attach an existing account to the ticket, optionally adding it to the Google group. */
@@ -500,6 +615,7 @@ const Entra = {
     }
     // An address already used in Google Workspace is only allowed when the agent chose to attach to that account.
     const gName = Entra.googleHas(local + '@' + c.domain);
+    const attaching = gName && String(a.attachGoogle || '').toLowerCase() === (local + '@' + c.domain).toLowerCase();
     if (gName && String(a.attachGoogle || '').toLowerCase() !== (local + '@' + c.domain).toLowerCase())
       throw new Error(local + '@' + c.domain + ' is already a Google Workspace account (' + gName + '). If that’s this person, use “Create Microsoft account for this address” on their Google match; otherwise choose another sign-in name.');
     const password = Entra.randomPassword();
@@ -562,6 +678,14 @@ const Entra = {
         out.linkError = e.message;
       }
     } else out.password = password;
+    if (attaching && a.unsuspendGoogle) {
+      try {
+        Entra.reactivate(user, { email: body.userPrincipalName, google: true, ticketId: t.id });
+        out.googleUnsuspended = true;
+      } catch (e) {
+        out.googleUnsuspendError = e.message;
+      }
+    }
     return out;
   },
 

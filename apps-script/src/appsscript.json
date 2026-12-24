@@ -5,7 +5,8 @@
   "dependencies": {
     "enabledAdvancedServices": [
       { "userSymbol": "Gmail", "serviceId": "gmail", "version": "v1" },
-      { "userSymbol": "People", "serviceId": "peopleapi", "version": "v1" }
+      { "userSymbol": "People", "serviceId": "peopleapi", "version": "v1" },
+      { "userSymbol": "AdminDirectory", "serviceId": "admin", "version": "directory_v1" }
     ]
   },
   "webapp": {

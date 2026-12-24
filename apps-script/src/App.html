@@ -156,7 +156,7 @@
     const root = $('#modal-root');
     root.innerHTML =
       '<div class="modal-back"><form class="modal" novalidate><h2>' + esc(title) + '</h2><div class="stack">' + bodyHtml +
-      '</div><div class="error" hidden></div><div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button>' +
+      '</div><div class="error" hidden></div><div class="modal-foot"><button type="button" class="btn" data-close>' + (onSubmit ? 'Cancel' : 'Close') + '</button>' +
       (onSubmit ? '<button class="btn primary" type="submit">' + esc(submitLabel || 'Save') + '</button>' : '') + '</div></form></div>';
     const form = $('form', root);
     const close = () => (root.innerHTML = '');
@@ -631,6 +631,12 @@
       case 'remote_sos': return 'sent Splashtop SOS instructions';
       case 'ms_account_created': return 'created Microsoft account ' + d.upn + (d.group ? ' (added to ' + d.group + ')' : '') + (d.groupError ? ' — couldn’t add to the group: ' + d.groupError : '');
       case 'ms_password_reset': return 'reset the Microsoft password for ' + d.upn + (d.signedOut ? ' and signed them out everywhere' : '');
+      case 'ms_account_linked': return 'linked the existing Microsoft account ' + d.upn + (d.group ? ' (added to ' + d.group + ')' : '');
+      case 'ms_account_unlinked': return 'unlinked ' + d.upn;
+      case 'google_group_added': return 'added ' + d.email + ' to the Google group ' + d.group;
+      case 'google_group_removed': return 'removed ' + d.email + ' from the Google group ' + d.group;
+      case 'google_ou_moved': return 'moved ' + d.email + ' from ' + d.from + ' to ' + d.to + ' in Google';
+      case 'account_reactivated': return 'reactivated ' + d.email + ' (' + [d.microsoft ? 'Microsoft sign-in on' : '', d.google ? 'unsuspended in Google' : ''].filter(Boolean).join(', ') + ')';
       case 'ms_mfa_reset': return 'reset MFA for ' + d.upn + (d.removed && d.removed.length ? ' (removed ' + d.removed.join(', ') + ')' : '') + (d.failed ? ', ' + d.failed + ' couldn’t be removed' : '') + (d.signedOut ? ', signed out everywhere' : '') + (d.tap ? ', issued a Temporary Access Pass' : '');
       case 'ms_google_provisioned': return d.ok ? 'provisioned the account to Google Workspace' : 'tried to provision to Google Workspace: ' + d.message;
       case 'task_done': return 'completed task “' + d.title + '”';
@@ -1392,6 +1398,7 @@
       '<div class="card acct-card" id="acct"><h3 style="margin:0 0 8px">Accounts</h3>' +
       '<div class="acct-line"><span class="acct-dot ok"></span><span>Microsoft: <strong>' + esc(st.upn) + '</strong></span></div><div class="muted small" style="margin:-2px 0 6px 16px">' + (st.linked ? 'Existing account, linked by ' : 'Created by ') + esc(st.createdBy) + ' · ' + esc(ago(st.createdAt)) + (st.group ? ' · in ' + esc(st.group) : '') + (st.linked ? ' · <a href="#" id="acct-unlink">not them?</a>' : '') + '</div>' +
       gLine +
+      '<div id="acct-status"></div>' +
       '<div class="row" style="margin-top:10px">' + (S.boot.entra.google && !(g && g.ok) && !st.inGoogle ? '<button type="button" class="btn sm" id="acct-prov">' + (g ? 'Retry' : 'Provision') + ' to Google now</button>' : '') +
       ssoMenuHtml('acct-sso') + '<a class="btn sm" target="_blank" rel="noopener" href="https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserProfileMenuBlade/~/overview/userId/' + encodeURIComponent(st.userId) + '">Open in Entra ↗</a></div></div>'
     );
@@ -1446,8 +1453,8 @@
         go
           .map(
             (x) =>
-              '<div class="acct-cand' + (x.strong ? ' strong' : '') + '"><div style="min-width:0"><div><strong>' + esc(x.name) + '</strong> <span class="pill pill-g">Google only</span></div><div class="small" style="overflow-wrap:anywhere">' + esc(x.email) + '</div><div class="muted small">Why: ' + esc(x.reasons.join(', ')) + '</div></div>' +
-              (x.canCreate ? '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-create-local="' + esc(x.local) + '" data-attach="' + esc(x.email) + '" title="Create the Microsoft account as ' + esc(x.email) + ', attached to this Google account">Create in Microsoft…</button>' : '<span class="muted small">Different domain — set up in Entra</span>') +
+              '<div class="acct-cand' + (x.strong ? ' strong' : '') + '"><div style="min-width:0"><div><strong>' + esc(x.name) + '</strong> <span class="pill pill-g">Google only</span>' + (x.suspended ? ' <span class="pill pill-bad">suspended</span>' : '') + '</div><div class="small" style="overflow-wrap:anywhere">' + esc(x.email) + '</div><div class="muted small">Why: ' + esc(x.reasons.join(', ')) + '</div></div>' +
+              (x.canCreate ? '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-create-local="' + esc(x.local) + '" data-attach="' + esc(x.email) + '"' + (x.suspended ? ' data-gsusp="1"' : '') + ' title="Create the Microsoft account as ' + esc(x.email) + ', attached to this Google account">Create in Microsoft…</button>' : '<span class="muted small">Different domain — set up in Entra</span>') +
               '</div>'
           )
           .join('') +
@@ -1464,11 +1471,11 @@
       c
         .map(
           (x) =>
-            '<div class="acct-cand' + (x.strong ? ' strong' : '') + '"><div style="min-width:0"><div><strong>' + esc(x.displayName || x.upn) + '</strong>' + (x.enabled ? '' : ' <span class="pill">sign-in blocked</span>') + (x.inGoogle ? ' <span class="pill pill-g">also in Google</span>' : '') + '</div>' +
+            '<div class="acct-cand' + (x.strong ? ' strong' : '') + '"><div style="min-width:0"><div><strong>' + esc(x.displayName || x.upn) + '</strong>' + (x.enabled ? '' : ' <span class="pill">sign-in blocked</span>') + (x.inGoogle ? ' <span class="pill pill-g">also in Google</span>' : '') + (x.googleSuspended ? ' <span class="pill pill-bad">suspended in Google</span>' : '') + '</div>' +
             '<div class="small" style="overflow-wrap:anywhere">' + esc(x.upn) + '</div>' +
             '<div class="muted small">' + esc([x.jobTitle, x.department, x.created ? 'created ' + new Date(x.created).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''].filter(Boolean).join(' · ')) + '</div>' +
             '<div class="muted small">Why: ' + esc(x.reasons.join(', ')) + '</div></div>' +
-            '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-link="' + esc(x.id) + '" data-upn="' + esc(x.upn) + '"' + (x.inGoogle ? ' data-ingoogle="1"' : '') + '>This is them</button></div>'
+            '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-link="' + esc(x.id) + '" data-upn="' + esc(x.upn) + '"' + (x.inGoogle ? ' data-ingoogle="1"' : '') + (x.enabled ? '' : ' data-blocked="1"') + (x.googleSuspended ? ' data-gsusp="1"' : '') + '>This is them</button></div>'
         )
         .join('') +
       '</div>' + goHtml + '<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="acct-create">None of these — create a new account…</button></div>' + gErr;
@@ -1481,9 +1488,21 @@
               (b.dataset.ingoogle
                 ? '<p class="small muted" style="margin:0">They already have a Google Workspace account, so they won’t be added to ' + (P.group ? '<strong>' + esc(P.group) + '</strong>' : 'the provisioning group') + '.</p>'
                 : P.group ? '<label class="check"><input type="checkbox" name="addToGroup" checked> Add them to <strong>' + esc(P.group) + '</strong>' + (P.google ? ' (so they get Google Workspace)' : '') + '</label>' : '') +
+              (b.dataset.blocked ? '<label class="check"><input type="checkbox" name="reactMs" checked> Turn their Microsoft sign-in back on <span class="muted small">(it’s blocked)</span></label>' : '') +
+              (b.dataset.gsusp ? '<label class="check"><input type="checkbox" name="reactG" checked> Unsuspend their Google Workspace account</label>' : '') +
               '<div class="hint">Then use the SSO menu to send them a new password or reset their sign-in methods if they need it.</div>',
             async (f) => {
               const out = await call('entraLink', { ticketId: d.ticket.id, userId: b.dataset.link, addToGroup: !!(f.addToGroup && f.addToGroup.checked) });
+              const rm = !!(f.reactMs && f.reactMs.checked);
+              const rg = !!(f.reactG && f.reactG.checked);
+              if (rm || rg) {
+                try {
+                  await call('entraReactivate', { ticketId: d.ticket.id, email: b.dataset.upn, microsoft: rm, google: rg });
+                  toast('Reactivated ' + b.dataset.upn);
+                } catch (err) {
+                  toast('Linked, but reactivating failed: ' + (err.message || err), true);
+                }
+              }
               toast(out.groupError ? 'Linked, but adding to the group failed: ' + out.groupError : 'Linked ' + b.dataset.upn, !!out.groupError);
               const nd = await call('getTicket', { id: d.ticket.id });
               redrawKeepDraft(main, nd);
@@ -1511,15 +1530,50 @@
         }
       };
     if ($('#acct-match')) checkMatches(main, d);
+    if ($('#acct-status')) liveStatus(main, d);
+  }
+
+  /** Is the linked/created account blocked in Microsoft or suspended in Google right now? Offer to reactivate. */
+  async function liveStatus(main, d) {
+    const box = $('#acct-status', main);
+    let s;
+    try {
+      s = await call('entraStatus', { ticketId: d.ticket.id });
+    } catch (err) {
+      return;
+    }
+    if (!document.body.contains(box)) return;
+    const upn = d.account.state.upn;
+    const lines = [];
+    const ms = !!(s.microsoft && s.microsoft.enabled === false);
+    const gs = !!(s.google && s.google.suspended);
+    if (ms) lines.push('<div class="acct-line"><span class="acct-dot bad"></span><span>Microsoft sign-in is <strong>blocked</strong></span></div>');
+    if (gs) lines.push('<div class="acct-line"><span class="acct-dot bad"></span><span>Google Workspace account is <strong>suspended</strong></span></div>');
+    if (s.google && s.google.archived) lines.push('<div class="acct-line"><span class="acct-dot bad"></span><span>Google Workspace account is archived. Restore it in the Google Admin console.</span></div>');
+    if (!lines.length) return;
+    box.innerHTML = lines.join('') + (ms || gs ? '<div class="row" style="margin-top:6px"><button type="button" class="btn primary sm" id="acct-react">Reactivate' + (ms && gs ? ' in both' : ms ? ' Microsoft sign-in' : ' in Google') + '</button></div>' : '');
+    if (!$('#acct-react')) return;
+    $('#acct-react').onclick = async () => {
+      if (!confirm('Reactivate ' + upn + '?' + (ms ? '\n• Turn Microsoft sign-in back on' : '') + (gs ? '\n• Unsuspend in Google Workspace' : ''))) return;
+      const done = busy($('#acct-react'), 'Reactivating…');
+      try {
+        await call('entraReactivate', { ticketId: d.ticket.id, email: upn, microsoft: ms, google: gs });
+        toast('Reactivated ' + upn);
+        redrawKeepDraft(main, await call('getTicket', { id: d.ticket.id }));
+      } catch (err) {
+        fail(err);
+        done();
+      }
+    };
   }
 
   function wireCreate(main, d) {
-    document.querySelectorAll('#acct [data-create-local]').forEach((b) => (b.onclick = () => openCreate(main, d, b, b.dataset.createLocal, b.dataset.attach)));
+    document.querySelectorAll('#acct [data-create-local]').forEach((b) => (b.onclick = () => openCreate(main, d, b, b.dataset.createLocal, b.dataset.attach, !!b.dataset.gsusp)));
     const create = $('#acct-create');
     if (create) create.onclick = () => openCreate(main, d, create);
   }
 
-  async function openCreate(main, d, create, presetLocal, attachGoogle) {
+  async function openCreate(main, d, create, presetLocal, attachGoogle, googleSuspended) {
     {
       const done = busy(create, 'Checking names…');
       let p;
@@ -1545,6 +1599,7 @@
           '<label class="field">Employee type<input name="employeeType" value="' + esc(p.employeeType) + '" placeholder="e.g. Staff, Contractor"></label><label class="field">Mobile phone<input name="mobilePhone" value="' + esc(p.mobilePhone) + '"></label></div>' +
           '<label class="field">Personal email (saved as their alternate email)<input name="personalEmail" value="' + esc(p.personalEmail) + '"></label>' +
           (P && P.enabled ? '<label class="check"><input type="checkbox" name="passwordLink" checked> Put the temporary password in a Password Pusher link</label>' : '') +
+          (googleSuspended ? '<label class="check"><input type="checkbox" name="unsuspendGoogle" checked> Unsuspend their Google Workspace account (it’s suspended)</label>' : '') +
           '<div class="hint">They’ll be asked to choose their own password at first sign-in. No license is assigned.' + (p.group ? ' They’ll be added to <strong>' + esc(p.group) + '</strong>' + (p.google ? ', then provisioned to Google Workspace straight away.' : '.') : '') + '</div>',
         async (f) => {
           const out = await call('entraCreate', {
@@ -1560,6 +1615,7 @@
             personalEmail: f.personalEmail.value,
             passwordLink: f.passwordLink ? f.passwordLink.checked : false,
             attachGoogle: attachGoogle && f.local.value.trim().toLowerCase() === presetLocal ? attachGoogle : '',
+            unsuspendGoogle: !!(f.unsuspendGoogle && f.unsuspendGoogle.checked),
           });
           setTimeout(() => accountCreated(main, d, out), 0);
         },
@@ -1685,7 +1741,7 @@
   function ssoMenuHtml(id) {
     return (
       '<div class="dd" id="' + id + '"><button type="button" class="btn sm" data-dd aria-haspopup="true" aria-expanded="false" title="Microsoft sign-in">🔐 SSO ▾</button>' +
-      '<div class="dd-menu card" hidden><button type="button" data-sso="password">🔁 Reset password…</button><button type="button" data-sso="mfa">📱 Reset MFA / authenticator…</button></div></div>'
+      '<div class="dd-menu card" hidden><button type="button" data-sso="password">🔁 Reset password…</button><button type="button" data-sso="mfa">📱 Reset MFA / authenticator…</button>' + (S.boot.entra && S.boot.entra.googleAdmin ? '<button type="button" data-sso="google">👥 Google groups, OU & status…</button>' : '') + '</div></div>'
     );
   }
   function wireSsoMenu(id, main, d, email) {
@@ -1710,9 +1766,74 @@
         (b.onclick = () => {
           close();
           if (b.dataset.sso === 'password') resetPasswordModal(main, d, email);
+          else if (b.dataset.sso === 'google') googleModal(main, d, email);
           else resetMfaModal(main, d, email);
         }),
     );
+  }
+
+  /** Google Workspace account: suspended or not, organizational unit, groups. Changes apply straight away. */
+  function googleModal(main, d, email) {
+    const form = modal('Google account — ' + email, '<div id="gw"><p class="muted">⏳ Loading from Google…</p></div>', null);
+    const box = $('#gw', form);
+    const err = (e) => {
+      const b = $('.error', form);
+      b.textContent = e.message || String(e);
+      b.hidden = false;
+    };
+    const run = async (btn, method, args, okText) => {
+      $('.error', form).hidden = true;
+      const done = busy(btn);
+      try {
+        const p = await call(method, Object.assign({ ticketId: d.ticket.id, email }, args));
+        toast(okText);
+        if (p && p.groups) draw(p);
+        else load();
+      } catch (e) {
+        err(e);
+        done();
+      }
+    };
+    const draw = (p) => {
+      const ous = p.orgUnits.map((o) => '<option value="' + esc(o.path) + '"' + (o.path === p.orgUnitPath ? ' selected' : '') + (o.locked && o.path !== p.orgUnitPath ? ' disabled' : '') + '>' + esc(o.name) + (o.locked ? ' 🔒' : '') + '</option>').join('');
+      const lockedAll = p.isAdmin;
+      box.innerHTML =
+        (p.isAdmin ? '<p class="small overdue" style="margin-top:0">🛡 Google admin account: view only. Change it in the Google Admin console.</p>' : '') +
+        '<div class="acct-line"><span class="acct-dot ' + (p.suspended ? 'bad' : 'ok') + '"></span><span><strong>' + esc(p.name) + '</strong> · ' + (p.suspended ? 'suspended' : 'active') + '</span></div>' +
+        (p.suspended && !lockedAll ? '<div class="row" style="margin:6px 0 0 16px"><button type="button" class="btn primary sm" id="gw-unsuspend">Unsuspend</button></div>' : '') +
+        '<h3 style="margin:14px 0 6px">Organizational unit</h3>' +
+        (p.ouLocked ? '<p class="small muted" style="margin:0">' + esc(p.orgUnitPath) + ' 🔒 off-limits to the help desk</p>' : '<div class="row" style="flex-wrap:nowrap;gap:6px"><select id="gw-ou" style="flex:1;min-width:0"' + (lockedAll ? ' disabled' : '') + '>' + ous + '</select><button type="button" class="btn sm" id="gw-move"' + (lockedAll ? ' disabled' : '') + '>Move</button></div>') +
+        '<h3 style="margin:14px 0 6px">Groups (' + p.groups.length + ')</h3>' +
+        '<div class="gw-groups">' +
+        (p.groups
+          .map((g) => '<div class="gw-group"><div style="min-width:0"><div>' + esc(g.name) + (g.locked ? ' 🔒' : '') + '</div><div class="muted small" style="overflow-wrap:anywhere">' + esc(g.email) + '</div></div>' + (g.locked || lockedAll ? '' : '<button type="button" class="btn sm" data-gw-remove="' + esc(g.email) + '" title="Remove from this group">Remove</button>') + '</div>')
+          .join('') || '<p class="muted small" style="margin:0">Not in any groups.</p>') +
+        '</div>' +
+        (lockedAll ? '' : '<div class="row" style="flex-wrap:nowrap;gap:6px;margin-top:8px"><input id="gw-add" list="gw-list" placeholder="Add to a group — type to search" style="flex:1;min-width:0"><datalist id="gw-list">' + p.addable.map((g) => '<option value="' + esc(g.email) + '">' + esc(g.name) + '</option>').join('') + '</datalist><button type="button" class="btn sm" id="gw-add-btn">Add</button></div>') +
+        '<div class="hint" style="margin-top:10px">Changes apply in Google straight away and are noted on this ticket. 🔒 = off-limits (Settings).</div>';
+      if ($('#gw-unsuspend')) $('#gw-unsuspend').onclick = (e) => run(e.target, 'entraReactivate', { google: true }, 'Unsuspended ' + email);
+      if ($('#gw-move'))
+        $('#gw-move').onclick = (e) => {
+          const to = $('#gw-ou').value;
+          if (to === p.orgUnitPath) return;
+          run(e.target, 'googleMoveOU', { path: to }, 'Moved to ' + to);
+        };
+      box.querySelectorAll('[data-gw-remove]').forEach((b) => (b.onclick = () => confirm('Remove ' + email + ' from ' + b.dataset.gwRemove + '?') && run(b, 'googleRemoveGroup', { group: b.dataset.gwRemove }, 'Removed from ' + b.dataset.gwRemove)));
+      if ($('#gw-add-btn'))
+        $('#gw-add-btn').onclick = (e) => {
+          const g = $('#gw-add').value.trim();
+          if (g) run(e.target, 'googleAddGroup', { group: g }, 'Added to ' + g);
+        };
+    };
+    const load = async () => {
+      try {
+        draw(await call('googleProfile', { ticketId: d.ticket.id, email }));
+      } catch (e) {
+        box.innerHTML = '';
+        err(e);
+      }
+    };
+    load();
   }
 
   /** MFA reset: remove registered methods so they set them up again; optionally a Temporary Access Pass. */
@@ -2899,6 +3020,8 @@
       '<div class="grid2"><label class="field">Group for new accounts (object ID)<input name="msGroupId" value="' + esc(s.msGroupId || '') + '" placeholder="the group assigned to the Google Workspace app"></label>' +
       '<label class="field">Google Workspace enterprise app (object ID)<input name="msGoogleAppId" value="' + esc(s.msGoogleAppId || '') + '" placeholder="for provision on demand"></label></div>' +
       '<label class="field">Protected accounts (never reset from the help desk)<textarea name="msProtected" rows="2" placeholder="one email per line, e.g. break-glass or service accounts">' + esc((s.msProtected || []).join('\n')) + '</textarea></label>' +
+      '<label class="field">Google groups the help desk can’t change<textarea name="gProtectedGroups" rows="2" placeholder="one group email per line, e.g. admins@beth-tikvah.org">' + esc((s.gProtectedGroups || []).join('\n')) + '</textarea></label>' +
+      '<label class="field">Google OUs the help desk can’t move people into or out of<textarea name="gProtectedOUs" rows="2" placeholder="one path per line, e.g. /Admins (sub-OUs included)">' + esc((s.gProtectedOUs || []).join('\n')) + '</textarea></label>' +
       '<div class="hint">Always protected as well: help desk owners, anyone with an Entra admin role (active or eligible), and members of role-assignable groups. If the help desk can’t check, it refuses.</div>' +
       '<div class="row"><button type="button" class="btn sm" id="ms-test">Test connection</button><span class="hint">Save first, then test.</span></div><div id="ms-test-out" class="hint"></div>' +
       '<details class="hint"><summary>How to set this up in Entra (about 10 minutes)</summary><ol style="padding-left:18px;line-height:1.6">' +
@@ -2908,6 +3031,13 @@
       '<li><strong>Group:</strong> Groups → New group → Security, e.g. “Google Workspace users”. Copy its <em>Object ID</em> above. Then Enterprise applications → your Google Workspace app → Users and groups → Add user/group → add that group.</li>' +
       '<li><strong>Google app:</strong> on that enterprise app’s Overview, copy its <em>Object ID</em> above. Under Provisioning, make sure Scope is “Sync only assigned users and groups”.</li>' +
       '<li>Tick the box at the top, save settings, and press Test connection.</li></ol></details>' +
+      '<details class="small" style="margin-top:6px"><summary><strong>Google admin role</strong> (reactivate suspended accounts, groups and OUs)</summary><ol>' +
+      '<li>In the Google Admin console → Account → Admin roles → <em>Create new role</em>, e.g. “Help desk”.</li>' +
+      '<li><em>Admin console privileges</em> → Users: <span class="kw">Read</span>, <span class="kw">Update</span>, <span class="kw">Move Users</span>, <span class="kw">Suspend Users</span>. Organizational units: <span class="kw">Read</span>. Groups: <span class="kw">Read</span>, <span class="kw">Update</span>.</li>' +
+      '<li><em>Admin API privileges</em> → Users: <span class="kw">Read</span>, <span class="kw">Update</span>. Organization units: <span class="kw">Read</span>. Groups: <span class="kw">Read</span>, <span class="kw">Update</span>.</li>' +
+      '<li>Assign the role to helpdesk@. You can limit it to the org units it should manage, leaving out the one with your admins.</li>' +
+      '<li>In the Apps Script editor, run <span class="kw">authorizeGoogleAdmin</span> once as helpdesk@.</li></ol>' +
+      '<div class="hint">The help desk also refuses Google admins, Microsoft-protected accounts and anything listed above, even if the role would allow it.</div></details>' +
       '<div class="hint">The secret is kept in the script’s private settings, never in the spreadsheet or the browser. Temporary passwords go into a Password Pusher link (or are shown once to the agent) and are never saved. No licenses are assigned.</div>' +
       '</div></div>' +
       '<div class="card"><h2>SLA targets (hours)</h2><table class="list"><thead><tr><th>Priority</th><th>First response</th><th>Resolution</th></tr></thead><tbody>' + sla + '</tbody></table><div class="hint" style="margin-top:6px">Calendar hours. 0 = no target. Overdue tickets are flagged and the assignee (or team) gets one reminder email.</div></div>' +
@@ -2949,7 +3079,7 @@
         mailStartDate: f.mailStartDate.value.trim(),
         sla: {},
       };
-      Object.assign(patch, { msEnabled: f.msEnabled.checked, msTenantId: f.msTenantId.value.trim(), msClientId: f.msClientId.value.trim(), msDomain: f.msDomain.value.trim(), msGroupId: f.msGroupId.value.trim(), msGoogleAppId: f.msGoogleAppId.value.trim(), msProtected: f.msProtected.value });
+      Object.assign(patch, { msEnabled: f.msEnabled.checked, msTenantId: f.msTenantId.value.trim(), msClientId: f.msClientId.value.trim(), msDomain: f.msDomain.value.trim(), msGroupId: f.msGroupId.value.trim(), msGoogleAppId: f.msGoogleAppId.value.trim(), msProtected: f.msProtected.value, gProtectedGroups: f.gProtectedGroups.value, gProtectedOUs: f.gProtectedOUs.value });
       if (f.msSecretClear && f.msSecretClear.checked) patch.msClientSecret = '';
       else if (f.msClientSecret.value.trim()) patch.msClientSecret = f.msClientSecret.value.trim();
       if (f.pwpushTokenClear && f.pwpushTokenClear.checked) patch.pwpushToken = '';
