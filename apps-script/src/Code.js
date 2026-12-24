@@ -9,6 +9,13 @@
 /** People who are always administrators (more can be added on the Users page). */
 const SETUP_ADMINS = ['max.thalhammer@beth-tikvah.org'];
 
+/**
+ * The help desk's email address. Leave '' if the script runs in the help desk mailbox itself.
+ * When the script runs in another account (e.g. a shared apps account), this address must be an alias
+ * of that account (or forward to it), and be listed under Gmail "Send mail as". See README.
+ */
+const HELPDESK_ADDRESS = 'helpdesk@beth-tikvah.org';
+
 /** Web app entry point: the help desk UI, plus `?api=session` for the Chrome extension. */
 function doGet(e) {
   const p = (e && e.parameter) || {};
@@ -97,7 +104,10 @@ function setup() {
   if (Object.keys(renamed).length) Settings.save(renamed);
   const admins = s.bootstrapAdmins.slice();
   for (const a of SETUP_ADMINS) if (admins.indexOf(a.toLowerCase()) < 0) admins.push(a.toLowerCase());
-  Settings.save({ bootstrapAdmins: admins });
+  const first = {};
+  if (!Settings.get().helpdeskAddress && HELPDESK_ADDRESS) first.helpdeskAddress = HELPDESK_ADDRESS;
+  if (!Settings.get().mailStartDate) first.mailStartDate = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy/MM/dd');
+  Settings.save(Object.assign({ bootstrapAdmins: admins }, first));
 
   Db.withLock(() => {
     if (!props.getProperty('seeded')) {
@@ -115,7 +125,10 @@ function setup() {
   ScriptApp.newTrigger('hourlyMaintenance').timeBased().everyHours(1).create();
 
   console.log('Help desk data: ' + ss.getUrl());
-  console.log('Mailbox: ' + Settings.mailbox());
+  console.log('Help desk address: ' + Settings.mailbox() + ' (script account: ' + Settings.scriptAccount() + ')');
+  const sendAs = Outbound.sendAsStatus();
+  if (sendAs === 'missing' || sendAs === 'pending')
+    console.warn('WARNING: ' + Settings.scriptAccount() + ' cannot send as ' + Settings.mailbox() + ' yet (' + sendAs + '). Add it under Gmail → Settings → Accounts → Send mail as, then confirm the verification email.');
   console.log('Web app: ' + (ScriptApp.getService().getUrl() || '(deploy the web app, then open it)'));
   return { spreadsheet: ss.getUrl(), mailbox: Settings.mailbox() };
 }

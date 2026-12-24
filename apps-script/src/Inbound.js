@@ -12,6 +12,20 @@ const Inbound = {
   },
 
   /**
+   * Gmail search for unprocessed help desk mail. When the help desk address is the script account's
+   * own address, that's simply its inbox. Otherwise the script account also receives other mail, so
+   * only messages delivered or addressed to the help desk address are picked up (wherever a Gmail
+   * filter filed them), starting from mailStartDate.
+   */
+  query(settings) {
+    const done = '-label:' + Inbound.searchName(settings.processedLabel);
+    const addr = Settings.mailbox();
+    const since = settings.mailStartDate ? ' after:' + settings.mailStartDate : '';
+    if (addr === Settings.scriptAccount()) return 'in:inbox ' + done + since;
+    return '{deliveredto:' + addr + ' to:' + addr + ' cc:' + addr + '} ' + done + ' -in:sent -in:drafts -in:spam -in:trash' + since;
+  },
+
+  /**
    * Check the inbox. Safe to call often: a second run while one is in progress is skipped.
    * Each message is processed under the script lock on its own, so web users are never blocked for long.
    */
@@ -28,10 +42,7 @@ const Inbound = {
       const settings = Settings.get();
       const processed = Inbound.labelId(settings.processedLabel);
       const failedName = settings.processedLabel.replace(/[^\/]+$/, 'Failed');
-      const list = Gmail.Users.Messages.list('me', {
-        q: 'in:inbox -label:' + Inbound.searchName(settings.processedLabel),
-        maxResults: opts.max || 25,
-      });
+      const list = Gmail.Users.Messages.list('me', { q: Inbound.query(settings), maxResults: opts.max || 25 });
       const ids = (list.messages || []).map((m) => m.id).reverse(); // oldest first
       for (const id of ids) {
         if (Date.now() - started > 4.5 * 60 * 1000) break; // stay inside the 6 minute limit
@@ -102,7 +113,6 @@ const Inbound = {
         note: note || '',
       });
     const settings = Settings.get();
-    const mailbox = Settings.mailbox();
 
     if (mail.messageId && Db.table('Messages').filter((m) => m.emailMessageId === mail.messageId).length) {
       log('duplicate');
@@ -113,7 +123,7 @@ const Inbound = {
       return { status: 'skipped', reason: 'no sender' };
     }
     const sender = mail.from.email;
-    if (sender === mailbox) {
+    if (Settings.ownAddresses().indexOf(sender) >= 0) {
       log('skipped', '', 'sent by the help desk mailbox');
       return { status: 'skipped', reason: 'loop' };
     }
@@ -158,7 +168,8 @@ const Inbound = {
       return { status: 'appended', ticketId: ticket.id };
     }
 
-    const cc = mail.to.concat(mail.cc).map((a) => a.email).filter((e) => e !== mailbox && e !== sender);
+    const own = Settings.ownAddresses();
+    const cc = mail.to.concat(mail.cc).map((a) => a.email).filter((e) => own.indexOf(e) < 0 && e !== sender);
     const created = Tickets.create({
       subject: Mail.cleanSubject(mail.subject),
       description: ticket ? Mail.stripQuotedReply(fullText) || fullText : fullText || '(empty message)',

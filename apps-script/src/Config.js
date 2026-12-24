@@ -13,6 +13,12 @@ const Settings = {
     return {
       helpdeskName: 'Beth Tikvah Congregation Technology Help Desk',
       mailFromName: 'Beth Tikvah Congregation Technology Help Desk',
+      // The address tickets are sent to and replies come from. Blank = the account that runs the script.
+      // When it's a different mailbox, that mailbox forwards to the script account, and the script
+      // account has it as a verified "Send mail as" address.
+      helpdeskAddress: '',
+      // Mail received before this date (yyyy/mm/dd) is never turned into tickets. Set by setup().
+      mailStartDate: '',
       // Leave blank to use this deployment's URL. Used for links in emails.
       webAppUrl: '',
       // Domains staff can sign in from / that count as "internal"
@@ -57,6 +63,9 @@ const Settings = {
     for (const k of Object.keys(patch || {})) if (k in d) next[k] = patch[k];
     next.allowedDomains = Rules.parseList(next.allowedDomains).map((x) => x.toLowerCase().replace(/^@/, ''));
     next.bootstrapAdmins = Rules.parseList(next.bootstrapAdmins).map((x) => x.toLowerCase());
+    next.helpdeskAddress = String(next.helpdeskAddress || '').trim().toLowerCase();
+    if (next.helpdeskAddress && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.helpdeskAddress)) throw new Error('Help desk address is not a valid email address.');
+    if (next.mailStartDate && !/^\d{4}\/\d{2}\/\d{2}$/.test(next.mailStartDate)) throw new Error('Mail start date must look like 2026/12/31.');
     next.autoCloseDays = Math.max(0, Number(next.autoCloseDays) || 0);
     for (const p of HD.PRIORITIES) {
       const t = next.sla[p] || d.sla[p];
@@ -67,8 +76,20 @@ const Settings = {
     return next;
   },
 
+  /** The help desk's email address (receives tickets, sends replies). */
   mailbox() {
+    return (Settings.get().helpdeskAddress || Settings.scriptAccount()).toLowerCase();
+  },
+
+  /** The Google account the script runs as (whose Gmail it reads). */
+  scriptAccount() {
     return Session.getEffectiveUser().getEmail().toLowerCase();
+  },
+
+  /** Our own addresses: never requesters or CCs, and mail from them is never a ticket. */
+  ownAddresses() {
+    const list = [Settings.mailbox(), Settings.scriptAccount()];
+    return list.filter((v, i) => list.indexOf(v) === i);
   },
 
   appUrl() {

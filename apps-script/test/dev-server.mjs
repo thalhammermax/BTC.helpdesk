@@ -9,7 +9,9 @@ import { loadHelpdesk } from './fakes.mjs';
 const SRC = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'src');
 const port = Number(process.argv[2] || 8787);
 const MAILBOX = 'helpdesk@beth-tikvah.org';
-const hd = loadHelpdesk({ mailbox: MAILBOX, user: MAILBOX });
+// SCRIPT_ACCOUNT=apps@beth-tikvah.org previews a script running in a shared apps account
+const ACCOUNT = process.env.SCRIPT_ACCOUNT || MAILBOX;
+const hd = loadHelpdesk({ mailbox: ACCOUNT, user: ACCOUNT });
 hd.ctx.setup();
 
 // sample data
@@ -25,7 +27,7 @@ const mails = [
   ['Rabbi Stern <rabbi@beth-tikvah.org>', 'New laptop for the education director', 'Our new education director starts January 4. Can we get a laptop set up?'],
   ['Sarah Gold <sarah.gold@beth-tikvah.org>', 'Phone extension 204 has no dial tone', 'Since this morning the handset in room 204 is dead.'],
 ];
-for (const [from, subject, text] of mails) hd.gmail.deliver({ from, subject, text, attachments: subject.includes('printer') ? [{ filename: 'jam-photo.jpg', mimeType: 'image/jpeg', content: 'JPEG' }] : [] });
+for (const [from, subject, text] of mails) hd.gmail.deliver({ from, to: MAILBOX, subject, text, attachments: subject.includes('printer') ? [{ filename: 'jam-photo.jpg', mimeType: 'image/jpeg', content: 'JPEG' }] : [] });
 hd.ctx.processInbox();
 hd.as('rachel.cohen@beth-tikvah.org');
 hd.api('reply', { ticketId: 1, body: 'Thanks Sarah — can you check whether tray 2 has the right paper size (Letter)? I will stop by this afternoon otherwise.' });

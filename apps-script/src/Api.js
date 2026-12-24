@@ -537,7 +537,12 @@ const Api = {
 
     getSettings() {
       const s = Settings.get();
-      return Object.assign({}, s, { mailbox: Settings.mailbox(), deploymentUrl: ScriptApp.getService().getUrl() || '' });
+      return Object.assign({}, s, {
+        mailbox: Settings.mailbox(),
+        scriptAccount: Settings.scriptAccount(),
+        sendAsStatus: Outbound.sendAsStatus(),
+        deploymentUrl: ScriptApp.getService().getUrl() || '',
+      });
     },
 
     saveSettings(user, a) {

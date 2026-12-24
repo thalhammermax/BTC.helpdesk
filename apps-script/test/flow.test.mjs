@@ -343,3 +343,44 @@ test('new columns are added to an existing spreadsheet automatically', () => {
   assert.ok(sheet.data[0].includes('slaResolutionHours'));
   assert.equal(hd.api('listRules').find((r) => r.name === 'VIP').slaFirstResponseHours, 1);
 });
+
+test('script runs in a shared apps account; helpdesk@ receives and sends', () => {
+  const APPS = 'apps@beth-tikvah.org';
+  const hd = loadHelpdesk({ mailbox: APPS, user: APPS });
+  hd.gmail.sendAs = [{ sendAsEmail: APPS, isPrimary: true }];
+  hd.ctx.setup();
+  hd.as(ADMIN);
+  let s = hd.api('getSettings');
+  assert.equal(s.mailbox, MAILBOX);
+  assert.equal(s.scriptAccount, APPS);
+  assert.equal(s.sendAsStatus, 'missing');
+  assert.match(s.mailStartDate, /^\d{4}\/\d{2}\/\d{2}$/);
+  hd.gmail.sendAs.push({ sendAsEmail: MAILBOX, verificationStatus: 'accepted' });
+  assert.equal(hd.api('getSettings').sendAsStatus, 'accepted');
+
+  // mail for other apps in the shared account is left alone
+  hd.gmail.deliver({ from: 'vendor@example.com', to: APPS, subject: 'Your invoice', text: 'pay me' });
+  // forwarded help desk mail (Delivered-To helpdesk@), and a message that only CCs the help desk
+  hd.gmail.deliver({ from: ANA, to: MAILBOX, deliveredTo: MAILBOX, subject: 'Printer offline', text: 'help', cc: 'apps@beth-tikvah.org' });
+  hd.gmail.deliver({ from: BOB, to: 'someone@beth-tikvah.org', cc: MAILBOX, subject: 'Wifi slow', text: 'slow' });
+  const r = hd.ctx.processInbox();
+  assert.equal(r.created, 2);
+  assert.ok(hd.gmail.messages.get('m1').labelIds.includes('INBOX'), 'unrelated mail untouched');
+  assert.ok(!hd.gmail.messages.get('m1').labelIds.includes('Label_1'));
+
+  // replies go out From helpdesk@ with Reply-To helpdesk@; neither own address becomes a CC
+  hd.as(ANA);
+  const t = hd.api('getTicket', { id: 1 }).ticket;
+  assert.deepEqual([...t.watchers], []);
+  const ack = hd.gmail.sent.find((x) => x.parsed.headers.to === ANA);
+  assert.match(ack.parsed.headers.from, /<helpdesk@beth-tikvah\.org>/);
+  assert.equal(ack.parsed.headers['reply-to'], MAILBOX);
+
+  // mail from either own address never creates a ticket
+  hd.gmail.deliver({ from: APPS, to: MAILBOX, subject: 'loop', text: 'x' });
+  hd.gmail.deliver({ from: MAILBOX, to: MAILBOX, subject: 'loop2', text: 'x' });
+  assert.equal(hd.ctx.processInbox().created, 0);
+
+  hd.as(ADMIN);
+  assert.throws(() => hd.api('saveSettings', { helpdeskAddress: 'not an email' }), /valid email/);
+});

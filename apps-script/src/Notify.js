@@ -14,7 +14,7 @@ const Outbound = {
       const out = [];
       for (const e of list || []) {
         const v = Users.normalize(e);
-        if (v && v !== mailbox && out.indexOf(v) < 0) out.push(v);
+        if (v && Settings.ownAddresses().indexOf(v) < 0 && out.indexOf(v) < 0) out.push(v);
       }
       return out;
     };
@@ -32,6 +32,8 @@ const Outbound = {
     const mime = Mail.buildMime({
       from: mailbox,
       fromName: settings.mailFromName,
+      // If Gmail ever falls back to the script account's address, replies still reach the help desk.
+      replyTo: mailbox !== Settings.scriptAccount() ? mailbox : '',
       to,
       cc,
       subject: opts.subject,
@@ -67,6 +69,19 @@ const Outbound = {
     }
     return messageId;
   },
+};
+
+/** Can the script account send as the help desk address? 'self' | 'accepted' | 'pending' | 'missing' | 'unknown' */
+Outbound.sendAsStatus = function () {
+  const addr = Settings.mailbox();
+  if (addr === Settings.scriptAccount()) return 'self';
+  try {
+    const list = Gmail.Users.Settings.SendAs.list('me').sendAs || [];
+    const found = list.find((x) => String(x.sendAsEmail).toLowerCase() === addr);
+    return found ? (found.isPrimary ? 'accepted' : found.verificationStatus || 'accepted') : 'missing';
+  } catch (e) {
+    return 'unknown';
+  }
 };
 
 const Notify = {

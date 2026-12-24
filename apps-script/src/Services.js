@@ -193,11 +193,10 @@ const Tickets = {
     const assignee = input.assigneeEmail || (decision && decision.assigneeEmail) || '';
     const tags = [];
     for (const t of (input.tags || []).concat(decision ? decision.tags : [])) if (t && tags.indexOf(t) < 0) tags.push(t);
-    const mailbox = Settings.mailbox();
     const watchers = [];
     for (const w of input.watchers || []) {
       const e = Users.normalize(w);
-      if (e && e !== requester.email && e !== mailbox && watchers.indexOf(e) < 0) watchers.push(e);
+      if (e && e !== requester.email && Settings.ownAddresses().indexOf(e) < 0 && watchers.indexOf(e) < 0) watchers.push(e);
     }
     const id = Tickets.nextId();
     const ticket = Db.table('Tickets').insert({

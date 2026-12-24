@@ -873,6 +873,19 @@
     $$('[data-edit]').forEach((b) => (b.onclick = () => form(list.find((c) => c.id === b.dataset.edit))));
   };
 
+  function sendAsNote(s) {
+    const acct = esc(s.scriptAccount);
+    const addr = esc(s.mailbox);
+    if (s.sendAsStatus === 'self') return '<div class="hint">Tickets are read from and replies sent from ' + acct + ', the account this script runs as.</div>';
+    const how =
+      'The script runs as <strong>' + acct + '</strong>. For it to work as <strong>' + addr + '</strong>: (1) mail to ' + addr + ' must reach ' + acct + ' (make it an alias of ' + acct + ' in Google Admin, or forward it), and (2) in ' + acct +
+      '’s Gmail, <em>Settings → Accounts → Send mail as</em> must include ' + addr + '. Only mail addressed to ' + addr + ' is picked up, so other apps on this account are left alone.';
+    if (s.sendAsStatus === 'accepted') return '<div class="hint">✓ ' + acct + ' can send as ' + addr + '. ' + how + '</div>';
+    if (s.sendAsStatus === 'pending') return '<div class="error">' + acct + ' added ' + addr + ' as a Send-mail-as address, but it isn’t verified yet. Open the verification email (it arrives at ' + addr + ') and confirm. ' + how + '</div>';
+    if (s.sendAsStatus === 'missing') return '<div class="error">' + acct + ' can’t send as ' + addr + ' yet, so replies would show ' + acct + '. ' + how + '</div>';
+    return '<div class="hint">' + how + '</div>';
+  }
+
   PAGES['admin-settings'] = async (main, r, current) => {
     const s = await call('getSettings');
     if (!current()) return;
@@ -885,7 +898,7 @@
     main.innerHTML =
       '<h1>Settings</h1><form id="settings" class="stack" style="max-width:760px">' +
       '<div class="card stack"><h2>General</h2><div class="grid2"><label class="field">Help desk name<input name="helpdeskName" value="' + esc(s.helpdeskName) + '"></label><label class="field">Email “from” name<input name="mailFromName" value="' + esc(s.mailFromName) + '"></label></div>' +
-      '<label class="field">Mailbox<input value="' + esc(s.mailbox) + '" disabled></label><div class="hint">Tickets are read from and replies are sent from the Google account that owns this script.</div>' +
+      '<label class="field">Help desk email address<input name="helpdeskAddress" type="email" value="' + esc(s.helpdeskAddress) + '" placeholder="' + esc(s.scriptAccount) + '"></label>' + sendAsNote(s) +
       '<label class="field">Link used in emails<input name="webAppUrl" value="' + esc(s.webAppUrl) + '" placeholder="' + esc(s.deploymentUrl) + '"></label><div class="hint">Leave blank to use this deployment’s URL. Set it if you put the help desk behind a nicer address (e.g. a Google Sites page or a redirect from helpdesk.beth-tikvah.org).</div>' +
       '<label class="field">Default team (when no rule assigns one)<select name="defaultTeamId">' + opts(B.teams.map((t) => ({ value: t.id, label: t.name })), s.defaultTeamId, 'None') + '</select></label></div>' +
       '<div class="card stack"><h2>Email</h2><label class="field">Only accept new email tickets from these domains (blank = anyone)<input name="allowedDomains" value="' + esc(s.allowedDomains.join(', ')) + '" placeholder="beth-tikvah.org"></label>' +
@@ -893,6 +906,7 @@
       '<label class="check"><input type="checkbox" name="reopenOnReply"' + (s.reopenOnReply ? ' checked' : '') + '> Reopen resolved tickets when the requester replies</label>' +
       '<label class="check"><input type="checkbox" name="notifyAgentsOnNew"' + (s.notifyAgentsOnNew ? ' checked' : '') + '> Email agents about new unassigned tickets</label>' +
       '<label class="check"><input type="checkbox" name="archiveProcessedMail"' + (s.archiveProcessedMail ? ' checked' : '') + '> Archive processed mail out of the inbox (it stays under the “' + esc(s.processedLabel) + '” label)</label>' +
+      '<label class="field">Ignore mail received before (yyyy/mm/dd)<input name="mailStartDate" value="' + esc(s.mailStartDate) + '" placeholder="2026/12/24" style="max-width:160px"></label>' +
       '<label class="field">Auto-close resolved tickets after (days, 0 = never)<input name="autoCloseDays" inputmode="numeric" value="' + s.autoCloseDays + '" style="max-width:120px"></label>' +
       '<label class="field">Always-admin emails<input name="bootstrapAdmins" value="' + esc(s.bootstrapAdmins.join(', ')) + '"></label></div>' +
       '<div class="card"><h2>SLA targets (hours)</h2><table class="list"><thead><tr><th>Priority</th><th>First response</th><th>Resolution</th></tr></thead><tbody>' + sla + '</tbody></table><div class="hint" style="margin-top:6px">Calendar hours. 0 = no target. Overdue tickets are flagged and the assignee (or team) gets one reminder email.</div></div>' +
@@ -912,6 +926,8 @@
         archiveProcessedMail: f.archiveProcessedMail.checked,
         autoCloseDays: f.autoCloseDays.value,
         bootstrapAdmins: f.bootstrapAdmins.value,
+        helpdeskAddress: f.helpdeskAddress.value.trim(),
+        mailStartDate: f.mailStartDate.value.trim(),
         sla: {},
       };
       for (const p of B.priorities) patch.sla[p] = { firstResponseHours: f['sla-' + p + '-first'].value, resolutionHours: f['sla-' + p + '-res'].value };

@@ -146,6 +146,7 @@ export class FakeGmail {
       { name: 'Message-ID', value: opts.messageId || `<${id}.${Date.now()}@mail.example.com>` },
     ];
     if (opts.cc) headers.push({ name: 'Cc', value: opts.cc });
+    if (opts.deliveredTo) headers.push({ name: 'Delivered-To', value: opts.deliveredTo });
     if (opts.inReplyTo) headers.push({ name: 'In-Reply-To', value: opts.inReplyTo });
     if (opts.references) headers.push({ name: 'References', value: opts.references });
     for (const [k, v] of Object.entries(opts.headers || {})) headers.push({ name: k, value: v });
@@ -173,6 +174,7 @@ export class FakeGmail {
     const self = this;
     return {
       Users: {
+        Settings: { SendAs: { list: () => ({ sendAs: self.sendAs || [{ sendAsEmail: self.address, isPrimary: true }] }) } },
         Labels: {
           list: () => ({ labels: self.labels.slice() }),
           create: (res) => {
@@ -186,8 +188,12 @@ export class FakeGmail {
             const q = opts.q || '';
             const excluded = (/-label:(\S+)/.exec(q) || [])[1];
             const excludedId = excluded && self.labels.find((l) => l.name.toLowerCase().replace(/[\/\s]+/g, '-') === excluded)?.id;
+            const addr = (/\{deliveredto:(\S+)/.exec(q) || [])[1];
+            const header = (m, n) => (m.payload.headers || []).filter((h) => h.name.toLowerCase() === n).map((h) => h.value.toLowerCase()).join(' ');
+            const addressed = (m) => ['to', 'cc', 'delivered-to'].some((n) => header(m, n).includes(addr));
             const hits = [...self.messages.values()]
               .filter((m) => (!q.includes('in:inbox') || m.labelIds.includes('INBOX')) && !(excludedId && m.labelIds.includes(excludedId)))
+              .filter((m) => !addr || (addressed(m) && !m.labelIds.includes('SENT')))
               .reverse()
               .slice(0, opts.maxResults || 100);
             return hits.length ? { messages: hits.map((m) => ({ id: m.id, threadId: m.threadId })) } : {};
@@ -293,7 +299,7 @@ export function loadHelpdesk({ mailbox = 'helpdesk@beth-tikvah.org', user = mail
       base64DecodeWebSafe: (s) => toSigned(Buffer.from(s, 'base64url')),
       newBlob: (bytes, type, name) => new Blob(bytes, type, name),
       computeHmacSha256Signature: (value, key) => toSigned(crypto.createHmac('sha256', key).update(value).digest()),
-      formatDate: (d, tz, fmt) => new Date(d).toLocaleDateString('en-CA', { timeZone: tz }),
+      formatDate: (d, tz, fmt) => new Date(d).toLocaleDateString('en-CA', { timeZone: tz }).replace(/-/g, fmt.includes('/') ? '/' : '-'),
     },
     LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
     ScriptApp: {
