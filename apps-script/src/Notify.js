@@ -14,7 +14,7 @@ const Outbound = {
       const out = [];
       for (const e of list || []) {
         const v = Users.normalize(e);
-        if (v && Settings.ownAddresses().indexOf(v) < 0 && out.indexOf(v) < 0) out.push(v);
+        if (v && !Settings.isOwnAddress(v) && out.indexOf(v) < 0) out.push(v);
       }
       return out;
     };
@@ -33,7 +33,7 @@ const Outbound = {
       from: mailbox,
       fromName: settings.mailFromName,
       // If Gmail ever falls back to the script account's address, replies still reach the help desk.
-      replyTo: mailbox !== Settings.scriptAccount() ? mailbox : '',
+      replyTo: opts.replyTo || (mailbox !== Settings.scriptAccount() ? mailbox : ''),
       to,
       cc,
       subject: opts.subject,
@@ -190,16 +190,66 @@ const Notify = {
       sla: 'SLA overdue on ' + Settings.ref(t.id) + ': ' + t.subject,
     };
     const footer = 'Priority: ' + t.priority.toLowerCase() + ' · Status: ' + t.status.replace('_', ' ').toLowerCase() + ' · From: ' + t.requesterName + ' <' + t.requesterEmail + '>';
-    const m = Notify.layout(titles[kind], String(body || '').slice(0, 4000), t, footer);
+    const m = Notify.staffLayout(titles[kind], t, footer, kind === 'new' || kind === 'assigned' ? '' : body);
     // Agent notifications are separate messages (not on the requester thread) and are marked automated.
     Notify.sendLogged(t, kind, recipients, {
       to: recipients,
       subject: '[Agent] ' + titles[kind] + ' ' + Mail.ticketTag(t.id),
-      text: m.text.replace(Mail.REPLY_MARKER + '\n\n', ''),
+      text: m.text,
       html: m.html,
+      replyTo: Settings.taggedMailbox(t.id),
       automated: true,
     });
     return recipients;
+  },
+
+  /**
+   * Staff email with the whole conversation, newest first (internal notes included and marked).
+   * fallback: text to show if the ticket has no messages yet.
+   */
+  staffLayout(title, t, footer, fallback) {
+    const esc = Mail.escapeHtml;
+    const tz = Session.getScriptTimeZone();
+    const when = (iso) => Utilities.formatDate(new Date(iso), tz, "EEE MMM d, yyyy 'at' h:mm a");
+    let msgs = Tickets.messages(t.id).slice().sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+    if (!msgs.length) msgs = [{ authorName: t.requesterName, authorEmail: t.requesterEmail, createdAt: t.createdAt, body: fallback || t.description || '', attachments: [] }];
+    const MAX = 30000;
+    let used = 0;
+    let cut = 0;
+    const shown = [];
+    for (const m of msgs) {
+      const body = String(m.body || '');
+      if (shown.length && used + body.length > MAX) {
+        cut = msgs.length - shown.length;
+        break;
+      }
+      used += body.length;
+      shown.push(m);
+    }
+    const link = Settings.ticketUrl(t.id);
+    const files = (m) => ((m.attachments || []).length ? (m.attachments || []).map((a) => '📎 ' + a.name).join('   ') : '');
+    const head = (m) => (m.authorName || m.authorEmail) + (m.internal ? ' (internal note)' : '') + ' · ' + when(m.createdAt);
+    const htmlMsg = (m, i) =>
+      '<div style="margin:0 0 12px;padding:10px 12px;border-radius:6px;' +
+      (m.internal ? 'background:#fff8e1;border:1px solid #f0dc9b' : i === 0 ? 'background:#f2f7fd;border:1px solid #cfe0f5' : 'background:#fafafa;border:1px solid #e6e6e6') +
+      '"><div style="font-size:12px;color:#666;margin-bottom:6px"><strong style="color:#222">' + esc(m.authorName || m.authorEmail) + '</strong>' +
+      (m.internal ? ' <span style="color:#a06a00">· internal note</span>' : '') + ' · ' + esc(when(m.createdAt)) + (i === 0 && shown.length > 1 ? ' <span style="color:#2a78d6">· newest</span>' : '') +
+      '</div><div style="white-space:pre-wrap">' + esc(m.body || '') + '</div>' +
+      (files(m) ? '<div style="font-size:12px;color:#666;margin-top:6px">' + esc(files(m)) + '</div>' : '') + '</div>';
+    const html =
+      '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222">' +
+      '<p style="color:#777;font-size:12px;margin:0 0 10px">Reply to this email to answer the requester, or <a href="' + esc(link) + '">open the ticket</a> to add an internal note.</p>' +
+      '<h3 style="margin:0 0 12px">' + esc(title) + '</h3>' +
+      shown.map(htmlMsg).join('') +
+      (cut ? '<p style="color:#777;font-size:12px">' + cut + ' older message' + (cut > 1 ? 's' : '') + ' not shown.</p>' : '') +
+      '<hr style="border:none;border-top:1px solid #ddd;margin:20px 0">' +
+      '<p style="color:#777;font-size:12px">' + esc(footer) + '<br><a href="' + esc(link) + '">View ticket ' + Settings.ref(t.id) + '</a></p></div>';
+    const text =
+      title + '\n\n' +
+      shown.map((m) => '--- ' + head(m) + ' ---\n' + (m.body || '') + (files(m) ? '\n' + files(m) : '')).join('\n\n') +
+      (cut ? '\n\n(' + cut + ' older messages not shown)' : '') +
+      '\n\n--\n' + footer + '\n' + link;
+    return { html, text };
   },
 
   /** New ticket → everyone on the "always notify" list who hasn't already been emailed about it. */
@@ -208,12 +258,13 @@ const Notify = {
     const to = Notify.watchers().filter((e) => done.indexOf(e) < 0);
     if (!to.length) return [];
     const who = t.assigneeEmail ? 'Assigned to ' + Users.displayName(t.assigneeEmail) : 'Not assigned yet';
-    const m = Notify.layout('New ticket ' + Settings.ref(t.id) + ': ' + t.subject, String(t.description || '').slice(0, 4000), t, who + ' · Priority: ' + t.priority.toLowerCase() + ' · From: ' + t.requesterName + ' <' + t.requesterEmail + '>');
+    const m = Notify.staffLayout('New ticket ' + Settings.ref(t.id) + ': ' + t.subject, t, who + ' · Priority: ' + t.priority.toLowerCase() + ' · From: ' + t.requesterName + ' <' + t.requesterEmail + '>');
     Notify.sendLogged(t, 'new', to, {
       to,
       subject: '[Agent] New ticket ' + Settings.ref(t.id) + ': ' + t.subject + ' ' + Mail.ticketTag(t.id),
-      text: m.text.replace(Mail.REPLY_MARKER + '\n\n', ''),
+      text: m.text,
       html: m.html,
+      replyTo: Settings.taggedMailbox(t.id),
       automated: true,
     });
     return to;

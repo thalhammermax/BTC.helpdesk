@@ -636,3 +636,36 @@ test('picture previews: only for files the viewer may see', () => {
   hd.as(BOB);
   assert.throws(() => hd.api('getThumbnails', { ticketId: 1, fileIds: [img.fileId] }), /access/);
 });
+
+test('staff emails carry the whole conversation and reply to a tagged help desk address', () => {
+  const hd = fresh();
+  hd.as(ADMIN);
+  hd.api('saveTeam', { id: hd.api('listTeams')[0].id, name: 'IT Support', strategy: 'NONE', members: [AGENT1] });
+  hd.gmail.deliver({ from: ANA, to: MAILBOX, subject: 'Email not syncing', text: 'My phone stopped syncing mail.' });
+  hd.ctx.processInbox();
+  hd.as(AGENT1);
+  hd.api('reply', { ticketId: 1, body: 'Did you change your password recently?' });
+  hd.api('reply', { ticketId: 1, body: 'Probably the stored password.', internal: true });
+  hd.gmail.deliver({ from: ANA, to: MAILBOX, subject: 'Re: Email not syncing [BTC-26-001]', text: 'Yes, yesterday.' });
+  const before = hd.gmail.sent.length;
+  hd.ctx.processInbox();
+  const mail = hd.gmail.sent.slice(before).find((s) => /^\[Agent\]/.test(s.parsed.subject));
+  assert.ok(mail, 'agent told about the reply');
+  const text = mail.parsed.text;
+  for (const bit of ['Yes, yesterday.', 'Did you change your password', 'Probably the stored password.', '(internal note)', 'My phone stopped syncing'])
+    assert.ok(text.includes(bit), 'transcript includes: ' + bit);
+  assert.ok(text.indexOf('Yes, yesterday.') < text.indexOf('My phone stopped'), 'newest first');
+  assert.equal((mail.parsed.headers['reply-to'] || '').toLowerCase(), 'helpdesk+btc-26-001@beth-tikvah.org');
+
+  // the agent answers by email to the tagged address: it lands on the ticket, the tag isn't added as a watcher
+  hd.gmail.deliver({ from: AGENT1, to: 'helpdesk+btc-26-001@beth-tikvah.org', subject: 'Re: ' + mail.parsed.subject, text: 'Remove and re-add the account.\n\nOn Thu, someone wrote:\n> old stuff' });
+  hd.ctx.processInbox();
+  hd.as(ADMIN);
+  const t = hd.api('getTicket', { id: 1 });
+  assert.equal(t.messages.at(-1).body, 'Remove and re-add the account.');
+  assert.ok(!(t.ticket.watchers || []).some((w) => w.includes('helpdesk')));
+  // a new email to a tagged address doesn't make the help desk a watcher either
+  hd.gmail.deliver({ from: BOB, to: 'helpdesk+x@beth-tikvah.org', subject: 'Scanner', text: 'broken' });
+  hd.ctx.processInbox();
+  assert.deepEqual([...(hd.api('getTicket', { id: 2 }).ticket.watchers || [])], []);
+});

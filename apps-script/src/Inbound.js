@@ -124,7 +124,7 @@ const Inbound = {
       return { status: 'skipped', reason: 'no sender' };
     }
     const sender = mail.from.email;
-    if (Settings.ownAddresses().indexOf(sender) >= 0) {
+    if (Settings.isOwnAddress(sender)) {
       log('skipped', '', 'sent by the help desk mailbox');
       return { status: 'skipped', reason: 'loop' };
     }
@@ -169,8 +169,7 @@ const Inbound = {
       return { status: 'appended', ticketId: ticket.id };
     }
 
-    const own = Settings.ownAddresses();
-    const cc = mail.to.concat(mail.cc).map((a) => a.email).filter((e) => own.indexOf(e) < 0 && e !== sender);
+    const cc = mail.to.concat(mail.cc).map((a) => a.email).filter((e) => !Settings.isOwnAddress(e) && e !== sender);
     const created = Tickets.create({
       subject: Mail.cleanSubject(mail.subject),
       description: ticket ? Mail.stripQuotedReply(fullText) || fullText : fullText || '(empty message)',

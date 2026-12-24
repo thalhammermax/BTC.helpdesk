@@ -106,6 +106,19 @@ const Settings = {
   },
 
   /** Our own addresses: never requesters or CCs, and mail from them is never a ticket. */
+  /** True for the help desk's own addresses, including tagged ones like helpdesk+btc-26-001@. */
+  isOwnAddress(email) {
+    const e = String(email || '').toLowerCase().replace(/\+[^@]*@/, '@');
+    return Settings.ownAddresses().indexOf(e) >= 0;
+  },
+
+  /** Reply-To for staff emails: the mailbox tagged with the ticket number, so replies thread even if Gmail treats helpdesk@ as "you". */
+  taggedMailbox(id) {
+    const box = Settings.mailbox();
+    if (box !== Settings.scriptAccount()) return box; // another account's search can't see tagged addresses
+    return box.replace('@', '+' + Settings.ref(id).toLowerCase() + '@');
+  },
+
   ownAddresses() {
     const list = [Settings.mailbox(), Settings.scriptAccount()];
     return list.filter((v, i) => list.indexOf(v) === i);
