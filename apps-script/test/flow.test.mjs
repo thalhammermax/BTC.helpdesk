@@ -525,3 +525,53 @@ test('ticket links let outside requesters read and reply without signing in', ()
   hd.as('');
   assert.equal(JSON.parse(JSON.stringify(hd.ctx.linkCall(ownerToken, 'bootstrap', {}))).me.isOwner, false);
 });
+
+test('staff notifications: owners hear about every new ticket, empty teams fall back, failures are logged', () => {
+  const hd = loadHelpdesk({ mailbox: MAILBOX, user: MAILBOX });
+  hd.ctx.setup();
+  hd.as(ADMIN);
+  // the seeded team has no members; one agent exists
+  hd.api('saveUser', { email: AGENT1, role: 'AGENT' });
+  const toList = (s) => (s.parsed.headers.to || '').toLowerCase();
+  const agentMail = () => hd.gmail.sent.filter((s) => /^\[Agent\]/.test(s.parsed.subject));
+
+  hd.gmail.deliver({ from: ANA, to: MAILBOX, subject: 'Laptop will not boot', text: 'black screen' });
+  hd.ctx.processInbox();
+  let mails = agentMail();
+  assert.ok(mails.some((s) => toList(s).includes(AGENT1)), 'team without members falls back to available agents');
+  assert.ok(mails.some((s) => toList(s).includes(ADMIN)), 'owner is told about every new ticket');
+  assert.equal(mails.filter((s) => toList(s).includes(ADMIN)).length, 1, 'once');
+
+  // the owner creates a ticket that a rule assigns to them: they still hear about it
+  hd.api('saveTeam', { id: hd.api('listTeams')[0].id, name: 'IT Support', strategy: 'ROUND_ROBIN', members: [ADMIN] });
+  hd.as(ADMIN);
+  const before = agentMail().length;
+  const t = hd.api('createTicket', { subject: 'Printer offline', description: 'the printer', requesterEmail: BOB });
+  assert.equal(t.assigneeEmail, ADMIN);
+  assert.equal(agentMail().length, before + 1);
+  // ...but not when they pick themselves as assignee
+  const n = agentMail().length;
+  hd.api('createTicket', { subject: 'Self', description: 'x', requesterEmail: BOB, assigneeEmail: ADMIN });
+  assert.equal(agentMail().length, n);
+
+  // the always-notify list can be changed or cleared
+  hd.api('saveSettings', { alwaysNotify: 'rabbi@beth-tikvah.org' });
+  assert.deepEqual([...hd.api('getSettings').alwaysNotifyList], ['rabbi@beth-tikvah.org']);
+  hd.api('saveSettings', { alwaysNotify: '' });
+  hd.gmail.deliver({ from: BOB, to: MAILBOX, subject: 'Wifi slow', text: 'slow' });
+  hd.ctx.processInbox();
+  assert.ok(!agentMail().some((s) => toList(s).includes('rabbi@')));
+
+  // sends and failures show in the Mail log
+  let log = hd.api('mailLog', {});
+  assert.ok(log.some((r) => r.status === 'notified' && /→/.test(r.note)));
+  const send = hd.ctx.Gmail.Users.Messages.send;
+  hd.ctx.Gmail.Users.Messages.send = () => {
+    throw new Error('Service invoked too many times for one day: email.');
+  };
+  hd.gmail.deliver({ from: ANA, to: MAILBOX, subject: 'Phone dead', text: 'no tone' });
+  hd.ctx.processInbox();
+  hd.ctx.Gmail.Users.Messages.send = send;
+  log = hd.api('mailLog', {});
+  assert.ok(log.some((r) => r.status === 'notify-failed' && /too many times/.test(r.note)));
+});

@@ -153,18 +153,35 @@ const Notify = {
   },
 
   /** kind: new | assigned | reply | note | sla */
-  agents(t, kind, body, actorEmail) {
+  /** Who hears about an unassigned ticket: the team's alert address, its available members, or else every available agent. */
+  teamRecipients(t) {
+    const team = t.teamId ? Db.table('Teams').get(t.teamId) : null;
+    if (team && team.notifyEmail) return [team.notifyEmail];
+    const members = team ? (team.members || []).filter(Assignment.isAssignable) : [];
+    return members.length ? members : Users.agents().filter((u) => u.available && u.active).map((u) => u.email);
+  },
+
+  /** The "always notify" list (default: the owners). */
+  watchers() {
+    const s = Settings.get();
+    const list = s.alwaysNotify == null ? s.bootstrapAdmins.concat(SETUP_OWNERS.map(Users.normalize)) : s.alwaysNotify;
+    return list.filter((e, i) => e && list.indexOf(e) === i);
+  },
+
+  /**
+   * Email staff about a ticket. Returns the addresses emailed (so callers can avoid doubles).
+   * skip: addresses not to email, e.g. the agent who did this themselves.
+   */
+  agents(t, kind, body, skip) {
+    const skipList = [].concat(skip || []).filter(Boolean);
     let recipients = [];
     if (t.assigneeEmail) recipients = [t.assigneeEmail];
     else if (kind === 'new' || kind === 'reply' || kind === 'sla') {
-      if (kind === 'new' && !Settings.get().notifyAgentsOnNew) return '';
-      const team = t.teamId ? Db.table('Teams').get(t.teamId) : null;
-      if (team && team.notifyEmail) recipients = [team.notifyEmail];
-      else if (team) recipients = (team.members || []).filter(Assignment.isAssignable);
-      else recipients = Users.agents().filter((u) => u.available).map((u) => u.email);
+      if (kind === 'new' && !Settings.get().notifyAgentsOnNew) return [];
+      recipients = Notify.teamRecipients(t);
     }
-    recipients = recipients.filter((e) => e && e !== actorEmail);
-    if (!recipients.length) return '';
+    recipients = recipients.filter((e) => e && skipList.indexOf(e) < 0);
+    if (!recipients.length) return [];
     const titles = {
       new: 'New ticket ' + Settings.ref(t.id) + ': ' + t.subject,
       assigned: 'Ticket ' + Settings.ref(t.id) + ' assigned to you: ' + t.subject,
@@ -175,12 +192,43 @@ const Notify = {
     const footer = 'Priority: ' + t.priority.toLowerCase() + ' · Status: ' + t.status.replace('_', ' ').toLowerCase() + ' · From: ' + t.requesterName + ' <' + t.requesterEmail + '>';
     const m = Notify.layout(titles[kind], String(body || '').slice(0, 4000), t, footer);
     // Agent notifications are separate messages (not on the requester thread) and are marked automated.
-    return Outbound.send({
+    Notify.sendLogged(t, kind, recipients, {
       to: recipients,
       subject: '[Agent] ' + titles[kind] + ' ' + Mail.ticketTag(t.id),
       text: m.text.replace(Mail.REPLY_MARKER + '\n\n', ''),
       html: m.html,
       automated: true,
     });
+    return recipients;
+  },
+
+  /** New ticket → everyone on the "always notify" list who hasn't already been emailed about it. */
+  newTicketWatchers(t, alreadyEmailed, skip) {
+    const done = [].concat(alreadyEmailed || [], skip || []);
+    const to = Notify.watchers().filter((e) => done.indexOf(e) < 0);
+    if (!to.length) return [];
+    const who = t.assigneeEmail ? 'Assigned to ' + Users.displayName(t.assigneeEmail) : 'Not assigned yet';
+    const m = Notify.layout('New ticket ' + Settings.ref(t.id) + ': ' + t.subject, String(t.description || '').slice(0, 4000), t, who + ' · Priority: ' + t.priority.toLowerCase() + ' · From: ' + t.requesterName + ' <' + t.requesterEmail + '>');
+    Notify.sendLogged(t, 'new', to, {
+      to,
+      subject: '[Agent] New ticket ' + Settings.ref(t.id) + ': ' + t.subject + ' ' + Mail.ticketTag(t.id),
+      text: m.text.replace(Mail.REPLY_MARKER + '\n\n', ''),
+      html: m.html,
+      automated: true,
+    });
+    return to;
+  },
+
+  /** Send, and record the result in the Mail log so missing notifications can be traced. */
+  sendLogged(t, kind, to, msg) {
+    const row = { id: Db.newId(), at: Db.now(), gmailId: '', messageId: '', from: Settings.mailbox(), subject: msg.subject.slice(0, 300), ticketId: String(t.id) };
+    try {
+      const id = Outbound.send(msg);
+      Db.table('MailLog').insert(Object.assign(row, { messageId: id || '', status: 'notified', note: kind + ' → ' + to.join(', ') }));
+      return id;
+    } catch (e) {
+      Db.table('MailLog').insert(Object.assign(row, { status: 'notify-failed', note: (kind + ' → ' + to.join(', ') + ': ' + e.message).slice(0, 500) }));
+      throw e;
+    }
   },
 };

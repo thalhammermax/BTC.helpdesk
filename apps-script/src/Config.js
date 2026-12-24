@@ -42,6 +42,8 @@ const Settings = {
       sendAcknowledgement: true,
       reopenOnReply: true,
       notifyAgentsOnNew: true,
+      // These people get an email about every new ticket, whoever it's assigned to. null = the owners.
+      alwaysNotify: null,
       archiveProcessedMail: true,
       processedLabel: 'Helpdesk/Processed',
     };
@@ -67,6 +69,10 @@ const Settings = {
     for (const k of Object.keys(patch || {})) if (k in d) next[k] = patch[k];
     next.allowedDomains = Rules.parseList(next.allowedDomains).map((x) => x.toLowerCase().replace(/^@/, ''));
     next.bootstrapAdmins = Rules.parseList(next.bootstrapAdmins).map((x) => x.toLowerCase());
+    if (next.alwaysNotify != null) {
+      next.alwaysNotify = Rules.parseList(next.alwaysNotify).map((x) => x.toLowerCase());
+      for (const e of next.alwaysNotify) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new Error('Not a valid email address: ' + e);
+    }
     next.helpdeskAddress = String(next.helpdeskAddress || '').trim().toLowerCase();
     next.ticketPrefix = String(next.ticketPrefix == null ? 'BTC' : next.ticketPrefix).trim().toUpperCase();
     if (next.ticketPrefix && !/^[A-Z][A-Z0-9]{0,9}$/.test(next.ticketPrefix)) throw new Error('Ticket prefix must be letters/digits, starting with a letter (e.g. BTC).');

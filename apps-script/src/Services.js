@@ -323,7 +323,10 @@ const Tickets = {
     if (slaOverride) Tickets.logEvent(id, '', 'custom_sla', slaOverride);
 
     if (settings.sendAcknowledgement) Notify.safe(() => Notify.requesterCreated(ticket));
-    Notify.safe(() => Notify.agents(ticket, ticket.assigneeEmail ? 'assigned' : 'new', ticket.description, input.actor));
+    // Don't email someone about a ticket they just assigned to themselves; otherwise everyone involved hears.
+    const selfAssigned = input.actor && input.assigneeEmail && Users.normalize(input.assigneeEmail) === input.actor ? [input.actor] : [];
+    const emailed = Notify.safe(() => Notify.agents(ticket, ticket.assigneeEmail ? 'assigned' : 'new', ticket.description, selfAssigned)) || [];
+    if (settings.notifyAgentsOnNew) Notify.safe(() => Notify.newTicketWatchers(ticket, emailed, selfAssigned));
     return ticket;
   },
 

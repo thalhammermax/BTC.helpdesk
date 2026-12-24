@@ -568,6 +568,7 @@ const Api = {
         mailbox: Settings.mailbox(),
         scriptAccount: Settings.scriptAccount(),
         sendAsStatus: Outbound.sendAsStatus(),
+        alwaysNotifyList: Notify.watchers(),
         deploymentUrl: ScriptApp.getService().getUrl() || '',
       });
     },
