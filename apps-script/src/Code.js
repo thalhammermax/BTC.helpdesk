@@ -21,6 +21,9 @@ const SETUP_OWNERS = ['max.thalhammer@beth-tikvah.org'];
  */
 const HELPDESK_ADDRESS = 'helpdesk@beth-tikvah.org';
 
+/** The web app deployment open to anyone, used only for ticket links in requester emails (see Links). */
+const PUBLIC_WEB_APP_URL = 'https://script.google.com/macros/s/AKfycbzQS9pmYxCCa7fKQMqxOUUeQvhgaiBZ5vM_MBTfo5A2pbpA_vy6hOsUedehhVVGn3s/exec';
+
 /** Web app entry point: the help desk UI, plus `?api=session` for the Chrome extension. */
 function doGet(e) {
   const p = (e && e.parameter) || {};
