@@ -392,3 +392,60 @@ test('before creating, the card searches Microsoft for this person; an existing 
   hd.as(VP);
   assert.throws(() => hd.api('entraMatches', { ticketId: t.id }));
 });
+
+test('Google Workspace is searched too: Google-only people can get a Microsoft account at the same address; other people’s Google addresses are protected', () => {
+  const { hd, g, t } = setup();
+  g.users.splice(0, g.users.length);
+  g.users.push({ id: 'u81', displayName: 'Ari Katz', surname: 'Katz', userPrincipalName: 'ari.katz@beth-tikvah.org', otherMails: [] });
+  const dir = [
+    { name: 'Ari Katz', email: 'ari.katz@beth-tikvah.org' },
+    { name: 'Noa Katz', email: 'nkatz@beth-tikvah.org' },
+    { name: 'Noa Katz (choir)', email: 'noa.katz@beth-tikvah.org' },
+    { name: 'Dov Cohen', email: 'dov@beth-tikvah.org', other: ['noa@gmail.com'] },
+  ];
+  const queries = [];
+  hd.ctx.People = {
+    People: {
+      searchDirectoryPeople: (o) => {
+        queries.push(o.query);
+        assert.equal(JSON.stringify(o.sources), '["DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE"]');
+        const q = o.query.toLowerCase();
+        const hit = dir.filter((p) => q.split(' ').every((w) => p.name.toLowerCase().includes(w) || p.email === q || (p.other || []).includes(q)));
+        return { people: hit.map((p) => ({ names: [{ displayName: p.name }], emailAddresses: [{ value: p.email, metadata: { primary: true } }].concat((p.other || []).map((v) => ({ value: v }))) })) };
+      },
+    },
+  };
+  const m = hd.api('entraMatches', { ticketId: t.id });
+  assert.ok(queries.includes('Noa Katz') && queries.includes('noa@gmail.com'));
+  assert.equal(m.candidates[0].upn, 'ari.katz@beth-tikvah.org');
+  assert.equal(m.candidates[0].inGoogle, true);
+  assert.deepEqual(m.googleOnly.map((x) => x.email).sort(), ['dov@beth-tikvah.org', 'nkatz@beth-tikvah.org', 'noa.katz@beth-tikvah.org']);
+  const nk = m.googleOnly.find((x) => x.email === 'nkatz@beth-tikvah.org');
+  assert.equal(nk.strong, true);
+  assert.equal(nk.canCreate, true);
+  assert.equal(nk.local, 'nkatz');
+  assert.deepEqual(m.googleOnly.find((x) => x.email === 'dov@beth-tikvah.org').reasons, ['has their personal email']);
+
+  // the suggested new address skips noa.katz@, which a different Google account uses
+  assert.equal(hd.api('entraPreview', { ticketId: t.id }).local, 'noa.katz2');
+  // creating noa.katz@ without choosing to attach is refused
+  assert.throws(() => hd.api('entraCreate', { ticketId: t.id, givenName: 'Noa', surname: 'Katz', local: 'noa.katz' }), /already a Google Workspace account \(Noa Katz \(choir\)\)/);
+  // attaching to their own Google account works
+  const out = hd.api('entraCreate', { ticketId: t.id, givenName: 'Noa', surname: 'Katz', local: 'nkatz', attachGoogle: 'nkatz@beth-tikvah.org' });
+  assert.equal(out.upn, 'nkatz@beth-tikvah.org');
+
+  // directory sharing off: Microsoft results still come back, with a clear note
+  hd.ctx.People.People.searchDirectoryPeople = () => {
+    throw new Error('PERMISSION_DENIED: Directory sharing is disabled');
+  };
+  const t2 = (() => {
+    hd.as(VP);
+    const typeId = hd.api('requestTypes')[0].id;
+    const x = hd.api('submitRequest', { typeId, answers: { first_name: 'Eli', last_name: 'Stern', role: 'Staff', start_date: new Date(Date.now() + 864e6).toISOString().slice(0, 10), personal_email: 'eli@gmail.com', access_needed: ['Google account (email)'] } });
+    hd.as(AGENT);
+    return x;
+  })();
+  const m2 = hd.api('entraMatches', { ticketId: t2.id });
+  assert.match(m2.googleError, /contact sharing/);
+  assert.deepEqual(m2.googleOnly, []);
+});

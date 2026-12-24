@@ -389,3 +389,13 @@ const Seed = {
     });
   },
 };
+
+/**
+ * Run once from the Apps Script editor (as helpdesk@) after the Google directory check was added:
+ * approves the new permission and checks that the Workspace directory can be searched.
+ */
+function authorizeGoogleDirectory() {
+  const r = People.People.searchDirectoryPeople({ query: 'a', readMask: 'names,emailAddresses', sources: ['DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE'], pageSize: 5 });
+  const n = ((r && r.people) || []).length;
+  console.log(n ? 'OK: the help desk can search your Google Workspace directory (' + n + ' sample results).' : 'Authorized, but the directory returned nobody. Check Directory → Directory settings → Sharing settings in the Google Admin console.');
+}

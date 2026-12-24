@@ -204,7 +204,9 @@ const Entra = {
     const taken = Entra.takenLike(base);
     for (let n = 1; n < 100; n++) {
       const local = n === 1 ? base : base + n;
-      if (taken.indexOf((local + '@' + c.domain).toLowerCase()) < 0) return local;
+      const addr = (local + '@' + c.domain).toLowerCase();
+      // also skip addresses an existing Google account uses, or provisioning would attach to that person
+      if (taken.indexOf(addr) < 0 && !Entra.googleHas(addr)) return local;
     }
     throw new Error('Could not find a free address for ' + base + '.');
   },
@@ -320,9 +322,41 @@ const Entra = {
         reasons: m.reasons,
         strong: m.strong,
       }));
-    let group = '';
     const c = Entra.config();
-    if (list.length && c.groupId) {
+    // Google Workspace may know them even if Microsoft doesn't (accounts made in Google before Entra ran it).
+    const gd = Entra.googleDirectory([first, last].filter(Boolean).join(' '), last, pe);
+    const googleOnly = [];
+    if (gd.people) {
+      const inGoogle = {};
+      gd.people.forEach((x) => (inGoogle[x.email] = true));
+      list.forEach((x) => (x.inGoogle = !!inGoogle[String(x.upn).toLowerCase()]));
+      const known = {};
+      Object.keys(found).forEach((id) => {
+        const u = found[id].user;
+        [u.userPrincipalName, u.mail].filter(Boolean).forEach((e) => (known[String(e).toLowerCase()] = true));
+      });
+      for (const x of gd.people) {
+        if (known[x.email]) continue;
+        const nameHit = first && last && x.name.toLowerCase().indexOf(first.toLowerCase()) >= 0 && x.name.toLowerCase().indexOf(last.toLowerCase()) >= 0;
+        const lastHit = last && x.name.toLowerCase().indexOf(last.toLowerCase()) >= 0;
+        if (!nameHit && !lastHit && !x.viaEmail) continue;
+        // a Google address might still be a Microsoft account under another name
+        const ms = Entra.graph('get', '/users/' + encodeURIComponent(x.email) + '?$select=id,displayName,userPrincipalName', null, { allow404: true });
+        if (ms) continue;
+        const domain = x.email.split('@')[1];
+        googleOnly.push({
+          email: x.email,
+          name: x.name,
+          reasons: [nameHit ? 'name matches' : x.viaEmail ? 'has their personal email' : 'same last name'],
+          strong: !!(nameHit || x.viaEmail),
+          canCreate: domain === String(c.domain).toLowerCase(),
+          local: x.email.split('@')[0],
+        });
+      }
+      googleOnly.sort((a2, b2) => (b2.strong ? 1 : 0) - (a2.strong ? 1 : 0));
+    }
+    let group = '';
+    if ((list.length || googleOnly.length) && c.groupId) {
       try {
         const g = Entra.graph('get', '/groups/' + encodeURIComponent(c.groupId) + '?$select=displayName', null, { allow404: true });
         group = g ? g.displayName : '';
@@ -330,7 +364,46 @@ const Entra = {
         group = '';
       }
     }
-    return { name: [first, last].filter(Boolean).join(' '), candidates: list, group, google: !!c.googleAppId };
+    return { name: [first, last].filter(Boolean).join(' '), candidates: list, googleOnly: googleOnly.slice(0, 6), googleError: gd.error || '', group, google: !!c.googleAppId };
+  },
+
+  /** The name on the Google Workspace account with this exact address, or '' (also '' when Google can't be searched). */
+  googleHas(email) {
+    const e = String(email || '').toLowerCase();
+    const r = Entra.googleDirectory(e, '', '');
+    const hit = (r.people || []).find((x) => x.email === e || (x.emails || []).indexOf(e) >= 0);
+    return hit ? hit.name : '';
+  },
+
+  /**
+   * People in this Google Workspace directory (the domain's profiles) matching a name or email.
+   * Uses the People API as the help desk account, so it needs directory sharing on, not admin rights.
+   */
+  googleDirectory(fullName, lastName, personalEmail) {
+    if (typeof People === 'undefined' || !People.People || !People.People.searchDirectoryPeople) return { people: null, error: '' };
+    const out = {};
+    let error = '';
+    const search = (query, viaEmail) => {
+      if (!query) return;
+      try {
+        const r = People.People.searchDirectoryPeople({ query, readMask: 'names,emailAddresses', sources: ['DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE'], pageSize: 25 });
+        for (const p of (r && r.people) || []) {
+          const emails = (p.emailAddresses || []).map((e) => String(e.value || '').toLowerCase()).filter(Boolean);
+          const primary = (p.emailAddresses || []).find((e) => e.metadata && e.metadata.primary);
+          const email = String((primary && primary.value) || emails[0] || '').toLowerCase();
+          if (!email) continue;
+          const name = ((p.names || [])[0] || {}).displayName || email;
+          out[email] = out[email] || { email, name, emails, viaEmail: false };
+          if (viaEmail) out[email].viaEmail = true;
+        }
+      } catch (e) {
+        error = /sharing|PERMISSION_DENIED|403/i.test(String(e.message)) ? 'Google’s directory can’t be searched: turn on contact sharing in the Google Admin console (Directory → Directory settings → Sharing settings).' : 'Couldn’t search Google Workspace: ' + e.message;
+      }
+    };
+    search(fullName, false);
+    if (lastName && lastName !== fullName) search(lastName, false);
+    if (personalEmail) search(personalEmail, true);
+    return { people: error && !Object.keys(out).length ? null : Object.keys(out).map((k) => out[k]), error };
   },
 
   /** "This is them": attach an existing account to the ticket, optionally adding it to the Google group. */
@@ -422,6 +495,10 @@ const Entra = {
       const base = local.replace(/\d+$/, '');
       for (let n = 2; n < 100 && taken.indexOf((local + '@' + c.domain).toLowerCase()) >= 0; n++) local = base + n;
     }
+    // An address already used in Google Workspace is only allowed when the agent chose to attach to that account.
+    const gName = Entra.googleHas(local + '@' + c.domain);
+    if (gName && String(a.attachGoogle || '').toLowerCase() !== (local + '@' + c.domain).toLowerCase())
+      throw new Error(local + '@' + c.domain + ' is already a Google Workspace account (' + gName + '). If that’s this person, use “Create Microsoft account for this address” on their Google match; otherwise choose another sign-in name.');
     const password = Entra.randomPassword();
     const body = {
       accountEnabled: true,

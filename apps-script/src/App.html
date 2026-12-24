@@ -1436,26 +1436,40 @@
     }
     if (!document.body.contains(box)) return;
     const c = m.candidates;
+    const go = m.googleOnly || [];
     const P = { group: m.group, google: m.google };
-    if (!c.length) {
+    const gErr = m.googleError ? '<p class="small overdue" style="margin:8px 0 0">' + esc(m.googleError) + '</p>' : '';
+    const goHtml = go.length
+      ? '<p class="small" style="margin:10px 0 6px"><strong>In Google Workspace only</strong> <span class="muted">— no Microsoft account yet. Creating one with the same address attaches it to their existing Google account (mail and files stay).</span></p><div class="acct-cands">' +
+        go
+          .map(
+            (x) =>
+              '<div class="acct-cand' + (x.strong ? ' strong' : '') + '"><div style="min-width:0"><div><strong>' + esc(x.name) + '</strong> <span class="pill pill-g">Google only</span></div><div class="small" style="overflow-wrap:anywhere">' + esc(x.email) + '</div><div class="muted small">Why: ' + esc(x.reasons.join(', ')) + '</div></div>' +
+              (x.canCreate ? '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-create-local="' + esc(x.local) + '" data-attach="' + esc(x.email) + '" title="Create the Microsoft account as ' + esc(x.email) + ', attached to this Google account">Create in Microsoft…</button>' : '<span class="muted small">Different domain — set up in Entra</span>') +
+              '</div>'
+          )
+          .join('') +
+        '</div>'
+      : '';
+    if (!c.length && !go.length) {
       box.innerHTML = '<p class="small" style="margin:0 0 10px"><span class="acct-dot ok" style="display:inline-block;position:static;margin-right:6px"></span>No existing Microsoft account looks like <strong>' + esc(m.name) + '</strong>. ' + (P.google ? 'Create one; Google Workspace follows automatically.' : '') + '</p><button type="button" class="btn primary sm" id="acct-create">Create Microsoft account…</button>';
       return wireCreate(main, d);
     }
-    const strong = c.filter((x) => x.strong).length;
+    const strong = c.filter((x) => x.strong).length + go.filter((x) => x.strong).length;
     box.innerHTML =
-      '<p class="small" style="margin:0 0 8px"><strong>' + (strong ? 'Is this ' + esc(m.name) + '?' : 'Possible matches for ' + esc(m.name)) + '</strong> <span class="muted">' + (strong ? 'Microsoft already has ' + (strong === 1 ? 'an account' : strong + ' accounts') + ' like this. Check before creating a new one.' : 'Only the last name matches. Probably someone else.') + '</span></p>' +
+      '<p class="small" style="margin:0 0 8px"><strong>' + (strong ? 'Is this ' + esc(m.name) + '?' : 'Possible matches for ' + esc(m.name)) + '</strong> <span class="muted">' + (strong ? (strong === 1 ? 'An account' : strong + ' accounts') + ' like this already exist' + (strong === 1 ? 's' : '') + '. Check before creating a new one.' : 'Only the last name matches. Probably someone else.') + '</span></p>' +
       '<div class="acct-cands">' +
       c
         .map(
           (x) =>
-            '<div class="acct-cand' + (x.strong ? ' strong' : '') + '"><div style="min-width:0"><div><strong>' + esc(x.displayName || x.upn) + '</strong>' + (x.enabled ? '' : ' <span class="pill">sign-in blocked</span>') + '</div>' +
+            '<div class="acct-cand' + (x.strong ? ' strong' : '') + '"><div style="min-width:0"><div><strong>' + esc(x.displayName || x.upn) + '</strong>' + (x.enabled ? '' : ' <span class="pill">sign-in blocked</span>') + (x.inGoogle ? ' <span class="pill pill-g">also in Google</span>' : '') + '</div>' +
             '<div class="small" style="overflow-wrap:anywhere">' + esc(x.upn) + '</div>' +
             '<div class="muted small">' + esc([x.jobTitle, x.department, x.created ? 'created ' + new Date(x.created).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''].filter(Boolean).join(' · ')) + '</div>' +
             '<div class="muted small">Why: ' + esc(x.reasons.join(', ')) + '</div></div>' +
             '<button type="button" class="btn sm' + (x.strong ? ' primary' : '') + '" data-link="' + esc(x.id) + '" data-upn="' + esc(x.upn) + '">This is them</button></div>'
         )
         .join('') +
-      '</div><div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="acct-create">None of these — create a new account…</button></div>';
+      '</div>' + goHtml + '<div class="row" style="margin-top:10px"><button type="button" class="btn sm" id="acct-create">None of these — create a new account…</button></div>' + gErr;
     box.querySelectorAll('[data-link]').forEach(
       (b) =>
         (b.onclick = () => {
@@ -1496,9 +1510,13 @@
   }
 
   function wireCreate(main, d) {
+    document.querySelectorAll('#acct [data-create-local]').forEach((b) => (b.onclick = () => openCreate(main, d, b, b.dataset.createLocal, b.dataset.attach)));
     const create = $('#acct-create');
-    if (!create) return;
-    create.onclick = async () => {
+    if (create) create.onclick = () => openCreate(main, d, create);
+  }
+
+  async function openCreate(main, d, create, presetLocal, attachGoogle) {
+    {
       const done = busy(create, 'Checking names…');
       let p;
       try {
@@ -1508,6 +1526,10 @@
         return done();
       }
       done();
+      if (presetLocal) {
+        p.local = presetLocal;
+        p.note = 'Same address as their existing Google Workspace account, so provisioning attaches to it instead of making a new one.';
+      }
       const P = S.boot.pwpush;
       const form = modal(
         'Create Microsoft account',
@@ -1533,6 +1555,7 @@
             mobilePhone: f.mobilePhone.value,
             personalEmail: f.personalEmail.value,
             passwordLink: f.passwordLink ? f.passwordLink.checked : false,
+            attachGoogle: attachGoogle && f.local.value.trim().toLowerCase() === presetLocal ? attachGoogle : '',
           });
           setTimeout(() => accountCreated(main, d, out), 0);
         },
@@ -1551,7 +1574,7 @@
       };
       form.givenName.addEventListener('input', sync);
       form.surname.addEventListener('input', sync);
-    };
+    }
   }
 
   /** Entra password reset: new temporary password → Password Pusher link → reply. */

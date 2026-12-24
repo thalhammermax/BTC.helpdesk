@@ -17,6 +17,13 @@ hd.ctx.setup();
 const msUsers = [{ id: 'u0', userPrincipalName: 'noa.katz@beth-tikvah.org' }];
 const ok = (code, body) => ({ getResponseCode: () => code, getHeaders: () => ({}), getContentText: () => (body == null ? '' : JSON.stringify(body)) });
 hd.ctx.Utilities.sleep = (ms) => { const end = Date.now() + Math.min(ms, 800); while (Date.now() < end); };
+// Pretend Google Workspace directory (People API).
+const gDir = [{ name: 'Noa Katz', email: 'nkatz@beth-tikvah.org' }, { name: 'Ari Katz', email: 'ari.katz@beth-tikvah.org' }];
+hd.ctx.People = { People: { searchDirectoryPeople: (o) => {
+  const q = String(o.query).toLowerCase();
+  const hit = gDir.filter((p) => p.email === q || q.split(' ').every((w) => p.name.toLowerCase().includes(w)));
+  return { people: hit.map((p) => ({ names: [{ displayName: p.name }], emailAddresses: [{ value: p.email, metadata: { primary: true } }] })) };
+} } };
 hd.ctx.UrlFetchApp = {
   fetch: (url, opts) => {
     const path = decodeURIComponent(String(url).replace('https://graph.microsoft.com/v1.0', ''));
@@ -24,8 +31,7 @@ hd.ctx.UrlFetchApp = {
     let m;
     if (/login\.microsoftonline/.test(url)) return ok(200, { access_token: 'tok', expires_in: 3600 });
     const dir = [
-      { id: 'd1', displayName: 'Noa Katz', surname: 'Katz', userPrincipalName: 'noa.katz@beth-tikvah.org', jobTitle: 'Volunteer', department: 'Religious school', accountEnabled: false, createdDateTime: '2023-08-14T12:00:00Z' },
-      { id: 'd2', displayName: 'Ari Katz', surname: 'Katz', userPrincipalName: 'ari.katz@beth-tikvah.org', jobTitle: 'Board member', accountEnabled: true, createdDateTime: '2021-02-01T12:00:00Z' },
+            { id: 'd2', displayName: 'Ari Katz', surname: 'Katz', userPrincipalName: 'ari.katz@beth-tikvah.org', jobTitle: 'Board member', accountEnabled: true, createdDateTime: '2021-02-01T12:00:00Z' },
     ];
     if ((m = path.match(/\$search="displayName:([^"]+)" AND "displayName:([^"]+)"/))) return ok(200, { value: dir.filter((u) => u.displayName.includes(m[1]) && u.displayName.includes(m[2])) });
     if (/otherMails\/any/.test(path)) return ok(200, { value: [] });
@@ -34,7 +40,7 @@ hd.ctx.UrlFetchApp = {
     if (/members\/\$ref$/.test(path)) return ok(204, null);
     if (/givenName/.test(path) && (m = path.match(/startswith\(userPrincipalName,'([^']+)'\)/))) return ok(200, { value: dir.filter((u) => u.userPrincipalName.startsWith(m[1])) });
     if ((m = path.match(/startswith\((userPrincipalName|mail),'([^']+)'\)/))) return ok(200, { value: msUsers.filter((u) => u.userPrincipalName.startsWith(m[2])) });
-    if ((m = path.match(/^\/users\/([^/?]+@[^/?]+)\?/))) return m[1].startsWith('nobody') ? ok(404, { error: { message: 'not found' } }) : ok(200, { id: 'ux', userPrincipalName: m[1], displayName: m[1].split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), accountEnabled: true });
+    if ((m = path.match(/^\/users\/([^/?]+@[^/?]+)\?/))) return /^(nobody|nkatz)/.test(m[1]) ? ok(404, { error: { message: 'not found' } }) : ok(200, { id: 'ux', userPrincipalName: m[1], displayName: m[1].split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), accountEnabled: true });
     if (method === 'patch' || /revokeSignInSessions$/.test(path)) return ok(204, null);
     if (/\/authentication\/methods$/.test(path)) return ok(200, { value: [
       { '@odata.type': '#microsoft.graph.passwordAuthenticationMethod', id: 'pw' },
