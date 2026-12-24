@@ -28,7 +28,7 @@ const Db = {
     },
     Canned: { cols: ['id', 'title', 'body', 'createdBy'], json: [], num: [], bool: [] },
     RequestTypes: {
-      cols: ['id', 'name', 'description', 'icon', 'enabled', 'position', 'audience', 'watchers', 'subjectTemplate', 'priority', 'categoryId', 'teamId', 'assigneeEmail', 'tags', 'autoResolve', 'fields', 'rules', 'tasks', 'createdAt'],
+      cols: ['id', 'name', 'description', 'icon', 'enabled', 'position', 'audience', 'watchers', 'subjectTemplate', 'priority', 'categoryId', 'teamId', 'assigneeEmail', 'tags', 'autoResolve', 'fields', 'rules', 'tasks', 'createdAt', 'descriptionTemplate'],
       json: ['audience', 'watchers', 'tags', 'fields', 'rules', 'tasks'],
       num: ['position'],
       bool: ['enabled', 'autoResolve'],

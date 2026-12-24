@@ -1866,6 +1866,7 @@
     for (const x of D.tasks) x.condition = x.condition || { match: 'all', when: [] };
 
     let tab = 'questions';
+    let lastTpl = null;
     let sel = D.fields.length ? 0 : -1;
     let dirty = false;
     const mark = () => {
@@ -1911,8 +1912,10 @@
     const renameKey = (oldK, newK) => {
       allGroups().forEach((g) => g.when.forEach((c) => c.field === oldK && (c.field = newK)));
       const re = new RegExp('\\{' + oldK + '\\}', 'g');
-      D.subjectTemplate = String(D.subjectTemplate || '').replace(re, '{' + newK + '}');
-      D.tasks.forEach((x) => (x.title = String(x.title || '').replace(re, '{' + newK + '}')));
+      const sub = (v) => String(v || '').replace(re, '{' + newK + '}');
+      ['subjectTemplate', 'descriptionTemplate', 'tags', 'watchers'].forEach((k) => (D[k] = sub(D[k])));
+      D.tasks.forEach((x) => (x.title = sub(x.title)));
+      D.rules.forEach((x) => ((x.addTags = sub(x.addTags)), (x.addWatchers = sub(x.addWatchers))));
     };
     const newField = (type) => {
       const taken = D.fields.map((f) => f.key);
@@ -2026,6 +2029,7 @@
       if (isInput(f)) {
         h += '<div class="row insp-toggles"><label class="check"><input type="checkbox" data-f="required"' + (f.required ? ' checked' : '') + '> Required</label>' +
           '<label class="check"><input type="checkbox" data-f="half"' + (f.width === 'half' ? ' checked' : '') + '> Half width (sits beside the next half-width question)</label></div>';
+        if (f.type === 'email') h += '<label class="check" style="margin-top:8px"><input type="checkbox" data-f="ccTicket"' + (f.ccTicket ? ' checked' : '') + '> CC this address on the ticket (they get every update and can reply)</label>';
         if (choice) {
           h += '<div class="field"><label>Options</label><div class="opt-list">' +
             f.options.map((o, k) => '<div class="opt-row" draggable="true" data-opt="' + k + '"><span class="ol-grip">⋮⋮</span><input data-opt-input="' + k + '" data-old="' + esc(o) + '" value="' + esc(o) + '"><button type="button" class="iconbtn sm" data-opt-del="' + k + '" aria-label="Remove option">✕</button></div>').join('') +
@@ -2104,8 +2108,8 @@
         '<label class="field">Set priority<select data-l="rules.' + i + '.setPriority">' + opts(B.priorities.map((v) => ({ value: v, label: label(v) })), x.setPriority, '— no change —') + '</select></label>' +
         '<label class="field">Send to team<select data-l="rules.' + i + '.setTeamId">' + opts(B.teams.map((v) => ({ value: v.id, label: v.name })), x.setTeamId, '— no change —') + '</select></label>' +
         '<label class="field">Assign to<select data-l="rules.' + i + '.setAssignee">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), x.setAssignee, '— no change —') + '</select></label>' +
-        '<label class="field">Add tags<input data-l="rules.' + i + '.addTags" value="' + esc(x.addTags) + '" placeholder="comma separated"></label></div>' +
-        '<label class="field">Also CC<input data-l="rules.' + i + '.addWatchers" value="' + esc(x.addWatchers) + '" placeholder="emails, comma separated (e.g. HR)"></label></div>' +
+        '<label class="field">Add tags <span class="kw">{ }</span><input data-l="rules.' + i + '.addTags" data-tpl value="' + esc(x.addTags) + '" placeholder="comma separated, answer codes allowed"></label></div>' +
+        '<label class="field">Also CC <span class="kw">{ }</span><input data-l="rules.' + i + '.addWatchers" data-tpl value="' + esc(x.addWatchers) + '" placeholder="emails or answer codes, e.g. hr@beth-tikvah.org, {personal_email}"></label></div>' +
         '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="rules" data-i="' + (i + 1) + '" title="Insert a rule here">+</button></div>'
       );
     }
@@ -2114,7 +2118,7 @@
         '<div class="card builder-item"><div class="builder-head"><span class="muted small">Task ' + (i + 1) + '</span><div class="row">' +
         '<button type="button" class="btn sm" data-l-act="up" data-list="tasks" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-l-act="down" data-list="tasks" data-i="' + i + '"' + (i === D.tasks.length - 1 ? ' disabled' : '') + '>↓</button>' +
         '<button type="button" class="btn sm" data-l-act="dup" data-list="tasks" data-i="' + i + '">Duplicate</button><button type="button" class="btn sm danger" data-l-act="del" data-list="tasks" data-i="' + i + '">Delete</button></div></div>' +
-        '<div class="grid2" style="grid-template-columns:2fr 1fr"><label class="field">Task<input data-l="tasks.' + i + '.title" value="' + esc(x.title) + '" placeholder="e.g. Create Google account for {first_name}"></label>' +
+        '<div class="grid2" style="grid-template-columns:2fr 1fr"><label class="field">Task<input data-l="tasks.' + i + '.title" data-tpl value="' + esc(x.title) + '" placeholder="e.g. Create Google account for {first_name}"></label>' +
         '<label class="field">Assigned to<select data-l="tasks.' + i + '.assigneeEmail">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), x.assigneeEmail, '— nobody —') + '</select></label></div>' +
         condEditor('t:' + i, x.condition, inputs(), 'Always added.') + '</div>' +
         '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="tasks" data-i="' + (i + 1) + '" title="Insert a task here">+</button></div>'
@@ -2122,33 +2126,46 @@
     }
 
     // ----- settings -----
+    /** Buttons that insert an answer code into the template box last clicked. */
+    function codesHtml() {
+      const extra = [['form_name', 'form name'], ['submitter_name', 'who submitted it'], ['submitter_email', 'their email'], ['today', 'today’s date'], ['answers', 'all answers, as a list']];
+      return (
+        '<div class="codes"><div class="small"><strong>Answer codes</strong> <span class="muted">— click to insert into the box you last clicked</span></div>' +
+        '<div class="row" style="gap:4px;margin-top:4px">' + inputs().map((f) => '<button type="button" class="kw kw-btn" data-code="{' + esc(f.key) + '}" title="' + esc(f.label) + '">{' + esc(f.key) + '}</button>').join('') + '</div>' +
+        '<div class="row" style="gap:4px;margin-top:4px">' + extra.map(([k, t]) => '<button type="button" class="kw kw-btn kw-extra" data-code="{' + k + '}" title="' + t + '">{' + k + '}</button>').join('') + '</div></div>'
+      );
+    }
     function settingsHtml() {
-      const codes = inputs().map((f) => '<button type="button" class="kw kw-btn" data-code="{' + esc(f.key) + '}">{' + esc(f.key) + '}</button>').join(' ');
       return (
         '<div class="card stack"><h2>Basics</h2><div class="grid2" style="grid-template-columns:90px 1fr"><label class="field">Icon<input data-s="icon" value="' + esc(D.icon) + '" maxlength="4" style="text-align:center;font-size:20px"></label><label class="field">Name<input data-s="name" value="' + esc(D.name) + '" placeholder="Access request"></label></div>' +
         '<label class="field">Description (shown when choosing a request)<input data-s="description" value="' + esc(D.description) + '"></label>' +
         '<label class="field">Who can use it<input data-s="audience" value="' + esc(D.audience) + '" placeholder="Everyone signed in — or list emails / @beth-tikvah.org, comma separated"></label><div class="hint">Agents and admins can always use every request type.</div>' +
         '<label class="check"><input type="checkbox" data-s="enabled"' + (D.enabled ? ' checked' : '') + '> Available in the portal</label></div>' +
-        '<div class="card stack"><h2>The ticket</h2>' +
-        '<label class="field">Subject<input data-s="subjectTemplate" id="rt-subject" value="' + esc(D.subjectTemplate) + '" placeholder="e.g. Access request: {first_name} {last_name}"></label><div class="hint">Click a code to add it: ' + (codes || '—') + '</div>' +
+        '<div class="card stack"><h2>The ticket</h2><div class="hint">Boxes marked <span class="kw">{ }</span> can use answers from the form.</div>' + codesHtml() +
+        '<label class="field">Subject <span class="kw">{ }</span><input data-s="subjectTemplate" data-tpl value="' + esc(D.subjectTemplate) + '" placeholder="e.g. Access request: {first_name} {last_name}"></label>' +
+        '<label class="field">Description <span class="kw">{ }</span><textarea data-s="descriptionTemplate" data-tpl rows="6" placeholder="' + esc('{form_name} submitted by {submitter_name} <{submitter_email}>\n\n{answers}') + '">' + esc(D.descriptionTemplate || '') + '</textarea></label><div class="hint">The first message on the ticket. Leave blank for the default shown. Include <span class="kw">{answers}</span> to list every answer.</div>' +
         '<div class="grid2"><label class="field">Priority<select data-s="priority">' + opts(B.priorities.map((v) => ({ value: v, label: label(v) })), D.priority) + '</select></label>' +
         '<label class="field">Category<select data-s="categoryId">' + opts(B.categories.map((v) => ({ value: v.id, label: v.name })), D.categoryId, '— none —') + '</select></label>' +
         '<label class="field">Team<select data-s="teamId">' + opts(B.teams.map((v) => ({ value: v.id, label: v.name })), D.teamId, 'Default team') + '</select></label>' +
         '<label class="field">Assignee<select data-s="assigneeEmail">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), D.assigneeEmail, 'Next agent on the team') + '</select></label></div>' +
-        '<label class="field">Tags<input data-s="tags" value="' + esc(D.tags) + '" placeholder="comma separated"></label>' +
-        '<label class="field">Always CC<input data-s="watchers" value="' + esc(D.watchers) + '" placeholder="emails, comma separated"></label>' +
+        '<label class="field">Tags <span class="kw">{ }</span><input data-s="tags" data-tpl value="' + esc(D.tags) + '" placeholder="comma separated, e.g. access-request, dept-{department}"></label><div class="hint">An answer with several choices makes one tag per choice. Spaces become dashes.</div>' +
+        '<label class="field">Always CC <span class="kw">{ }</span><input data-s="watchers" data-tpl value="' + esc(D.watchers) + '" placeholder="emails, comma separated, e.g. hr@beth-tikvah.org, {personal_email}"></label>' +
         '<label class="check"><input type="checkbox" data-s="autoResolve"' + (D.autoResolve ? ' checked' : '') + '> Resolve the ticket automatically when every task is done</label></div>'
       );
     }
 
     // ----- test run -----
+    let extra = {};
     const fill = (tpl, answers) =>
       String(tpl || '').replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
+        if (k in extra) return extra[k];
         const f = byKey(k);
         if (!f) return m;
         const v = answers[k];
         return Logic.isEmpty(v) ? '' : Array.isArray(v) ? v.join(', ') : v === true ? 'Yes' : String(v);
       });
+    const tagsFrom = (tpl, answers) => fill(tpl, answers).split(',').map((t) => t.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_\-.]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '')).filter(Boolean);
+    const emailsFrom = (tpl, answers) => fill(tpl, answers).split(/[\s,;]+/).map((e) => e.trim().toLowerCase()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
     function testHtml() {
       return (
         '<div class="test-layout"><div class="card"><div class="row" style="justify-content:space-between;margin-bottom:10px"><strong>Fill it in as a requester would</strong><button type="button" class="btn sm" id="t-reset">Clear</button></div>' +
@@ -2165,8 +2182,22 @@
       let priority = D.priority || 'NORMAL';
       let team = D.teamId;
       let assignee = D.assigneeEmail;
-      const tags = String(D.tags || '').split(',').map((x) => x.trim()).filter(Boolean);
-      const cc = String(D.watchers || '').split(',').map((x) => x.trim()).filter(Boolean);
+      const lines = [];
+      for (const f of D.fields) {
+        if (f.type === 'paragraph') continue;
+        if (f.type === 'heading') {
+          if ($('[data-q="' + f.key + '"]', form) && !$('[data-q="' + f.key + '"]', form).hidden) lines.push('', '— ' + f.label + ' —');
+          continue;
+        }
+        if (f.key in answers && !Logic.isEmpty(answers[f.key])) lines.push(f.label + ': ' + (Array.isArray(answers[f.key]) ? answers[f.key].join(', ') : answers[f.key] === true ? 'Yes' : answers[f.key]));
+      }
+      extra = { form_name: D.name || 'Request', submitter_name: B.me.name || B.me.email, submitter_email: B.me.email, today: today, answers: lines.join('\n').replace(/^\n+/, '') };
+      const tags = [];
+      const cc = [];
+      const addTags = (tpl) => tagsFrom(tpl, answers).forEach((t) => tags.indexOf(t) < 0 && tags.push(t));
+      const addCc = (tpl) => emailsFrom(tpl, answers).forEach((t) => cc.indexOf(t) < 0 && cc.push(t));
+      addTags(D.tags);
+      addCc(D.watchers);
       const fired = [];
       for (const x of D.rules) {
         if (!Logic.passes(x.condition, answers, today)) continue;
@@ -2174,9 +2205,10 @@
         if (x.setPriority) priority = x.setPriority;
         if (x.setTeamId) team = x.setTeamId;
         if (x.setAssignee) assignee = x.setAssignee;
-        String(x.addTags || '').split(',').map((t) => t.trim()).filter(Boolean).forEach((t) => tags.indexOf(t) < 0 && tags.push(t));
-        String(x.addWatchers || '').split(',').map((t) => t.trim()).filter(Boolean).forEach((t) => cc.push(t));
+        addTags(x.addTags);
+        addCc(x.addWatchers);
       }
+      D.fields.forEach((f) => f.type === 'email' && f.ccTicket && answers[f.key] && cc.indexOf(String(answers[f.key]).toLowerCase()) < 0 && cc.push(String(answers[f.key]).toLowerCase()));
       const tasks = D.tasks.filter((x) => x.title && Logic.passes(x.condition, answers, today)).map((x) => fill(x.title, answers));
       const hidden = D.fields.filter((f) => isInput(f) && !(f.key in answers)).length;
       const missing = D.fields.filter((f) => f.required && f.key in answers && Logic.isEmpty(answers[f.key])).map((f) => f.label);
@@ -2192,6 +2224,7 @@
         '<dt>Assignee</dt><dd>' + esc(assignee ? (B.agents.find((a) => a.email === assignee) || {}).name || assignee : 'Next agent on the team') + '</dd>' +
         '<dt>Tags</dt><dd>' + (esc(tags.join(', ')) || '—') + '</dd><dt>CC</dt><dd>' + (esc(cc.join(', ')) || '—') + '</dd>' +
         '<dt>Rules</dt><dd>' + (fired.length ? esc(fired.join(', ')) : '<span class="muted">none matched</span>') + '</dd></dl>' +
+        '<div class="small" style="margin-top:10px"><strong>Description</strong></div><div class="test-desc">' + esc(fill(D.descriptionTemplate || '{form_name} submitted by {submitter_name} <{submitter_email}>\n\n{answers}', answers).replace(/\n{3,}/g, '\n\n').trim()) + '</div>' +
         '<div class="small" style="margin-top:10px"><strong>Tasks (' + tasks.length + ')</strong></div><ul class="tasks">' + (tasks.map((t) => '<li><span class="task-check"><input type="checkbox" disabled><span>' + esc(t) + '</span></span></li>').join('') || '<li class="muted small">No tasks</li>') + '</ul>' +
         '<div class="hint" style="margin-top:8px">' + hidden + ' question' + (hidden === 1 ? '' : 's') + ' hidden by conditions.' + (missing.length ? ' <span class="overdue">Still required: ' + esc(missing.join(', ')) + '</span>' : '') + '</div>';
     }
@@ -2202,8 +2235,8 @@
       let body = '';
       if (tab === 'questions') body = '<div class="builder"><div class="card outline" id="rt-outline">' + outlineHtml() + '</div><div class="card inspector" id="rt-insp">' + inspectorHtml() + '</div></div>';
       if (tab === 'map') body = mapHtml();
-      if (tab === 'rules') body = '<div class="hint" style="margin-bottom:8px">Checked in order after the form is sent; later rules win.</div>' + (D.rules.length ? '' : '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="rules" data-i="0">+</button></div>') + D.rules.map(ruleHtml).join('') + '<div><button type="button" class="btn" data-l-act="insert" data-list="rules" data-i="' + D.rules.length + '">+ Add rule</button></div>';
-      if (tab === 'tasks') body = '<div class="hint" style="margin-bottom:8px">Become a checklist on the ticket, in this order. Agents can add more on the ticket.</div>' + (D.tasks.length ? '' : '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="tasks" data-i="0">+</button></div>') + D.tasks.map(taskHtml).join('') + '<div><button type="button" class="btn" data-l-act="insert" data-list="tasks" data-i="' + D.tasks.length + '">+ Add task</button></div>';
+      if (tab === 'rules') body = '<div class="hint" style="margin-bottom:8px">Checked in order after the form is sent; later rules win.</div><div class="card" style="margin-bottom:10px">' + codesHtml() + '</div>' + (D.rules.length ? '' : '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="rules" data-i="0">+</button></div>') + D.rules.map(ruleHtml).join('') + '<div><button type="button" class="btn" data-l-act="insert" data-list="rules" data-i="' + D.rules.length + '">+ Add rule</button></div>';
+      if (tab === 'tasks') body = '<div class="hint" style="margin-bottom:8px">Become a checklist on the ticket, in this order. Agents can add more on the ticket.</div><div class="card" style="margin-bottom:10px">' + codesHtml() + '</div>' + (D.tasks.length ? '' : '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="tasks" data-i="0">+</button></div>') + D.tasks.map(taskHtml).join('') + '<div><button type="button" class="btn" data-l-act="insert" data-list="tasks" data-i="' + D.tasks.length + '">+ Add task</button></div>';
       if (tab === 'settings') body = '<div class="stack" style="max-width:860px">' + settingsHtml() + '</div>';
       if (tab === 'test') body = testHtml();
       main.innerHTML =
@@ -2332,6 +2365,9 @@
       }
 
       // inspector fields
+      root.addEventListener('focusin', (e) => {
+        if (e.target.matches && e.target.matches('[data-tpl]')) lastTpl = e.target;
+      });
       root.addEventListener('input', (e) => {
         const el = e.target;
         if (el.dataset.f && sel >= 0) {
@@ -2394,6 +2430,7 @@
           if (k === 'required') f.required = el.checked;
           if (k === 'half') f.width = el.checked ? 'half' : 'full';
           if (k === 'allowOther') f.allowOther = el.checked;
+          if (k === 'ccTicket') f.ccTicket = el.checked;
           if (k === 'default' && el.tagName === 'SELECT') f.default = el.value;
           mark();
           redrawOutline();
@@ -2577,11 +2614,20 @@
         }
         const code = t.closest('[data-code]');
         if (code) {
-          const inp = $('#rt-subject');
-          inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + code.dataset.code;
-          D.subjectTemplate = inp.value;
-          mark();
+          const inp = lastTpl && document.body.contains(lastTpl) ? lastTpl : $('[data-tpl]', root);
+          if (!inp) return;
+          const at = typeof inp.selectionStart === 'number' && lastTpl === inp ? inp.selectionStart : inp.value.length;
+          const end = typeof inp.selectionEnd === 'number' ? inp.selectionEnd : at;
+          const c = code.dataset.code;
+          // in comma lists, add a separator when needed
+          const list = inp.dataset.s === 'tags' || inp.dataset.s === 'watchers' || /addTags|addWatchers/.test(inp.dataset.l || '');
+          const before = inp.value.slice(0, at);
+          const ins = list && before.trim() && !/[,{]\s*$|[-_]$/.test(before) ? ', ' + c : c;
+          inp.value = before + ins + inp.value.slice(end);
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
           inp.focus();
+          inp.setSelectionRange(before.length + ins.length, before.length + ins.length);
+          return;
         }
         if (t.id === 't-reset') {
           $('#t-form').reset();

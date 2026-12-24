@@ -183,3 +183,66 @@ test('richer controls: sections hide their questions, Other answers, limits, new
   assert.match(d.description, /— Livestream —/);
   assert.doesNotMatch(d.description, /We use YouTube/, 'info text is not an answer');
 });
+
+test('answer codes in the subject, description, tags, CC and rules; personal email CC’d', () => {
+  const hd = setup();
+  const c = (field, op, value) => ({ match: 'all', when: [{ field, op, value: value || '' }] });
+  assert.throws(() => hd.api('saveRequestType', { name: 'x', fields: [{ label: 'Name', type: 'text' }], tags: 'dept-{nope}' }), /Tags: \{nope\} isn’t an answer code/);
+  assert.throws(() => hd.api('saveRequestType', { name: 'x', fields: [{ label: 'Name', type: 'text' }], watchers: 'not-an-email' }), /Not a valid email/);
+  const { saved } = hd.api('saveRequestType', {
+    name: 'Onboarding',
+    fields: [
+      { label: 'Full name', type: 'text', required: true },
+      { label: 'Department', type: 'select', options: 'Early Childhood\nFinance' },
+      { label: 'Needs', type: 'multiselect', options: 'Laptop\nPhone' },
+      { label: 'Manager email', type: 'email' },
+      { label: 'Personal email', type: 'email', ccTicket: true },
+    ],
+    subjectTemplate: '{form_name}: {full_name}',
+    descriptionTemplate: 'New hire {full_name} for {department}, asked by {submitter_name} ({submitter_email}).\n\n{answers}',
+    tags: 'onboarding, dept-{department}, {needs}',
+    watchers: 'hr@beth-tikvah.org, {manager_email}',
+    rules: [{ name: 'Finance', condition: c('department', 'equals', 'Finance'), addTags: 'needs-{needs}', addWatchers: 'cfo@beth-tikvah.org' }],
+  });
+  assert.equal(saved.fields.find((f) => f.key === 'personal_email').ccTicket, true);
+  hd.as(VP);
+  const t = hd.api('submitRequest', { typeId: saved.id, answers: { full_name: 'Dana Roth', department: 'Finance', needs: ['Laptop', 'Phone'], manager_email: 'Boss@beth-tikvah.org', personal_email: 'dana@gmail.com' } });
+  assert.equal(t.subject, 'Onboarding: Dana Roth');
+  assert.deepEqual(t.tags.slice().sort(), ['dept-finance', 'laptop', 'needs-laptop', 'onboarding', 'phone'].sort());
+  assert.deepEqual(t.watchers.slice().sort(), ['boss@beth-tikvah.org', 'cfo@beth-tikvah.org', 'dana@gmail.com', 'hr@beth-tikvah.org']);
+  hd.as(ADMIN);
+  const d = hd.api('getTicket', { id: t.id });
+  assert.match(d.description, /^New hire Dana Roth for Finance, asked by .* \(vp@beth-tikvah\.org\)\.\n\nFull name: Dana Roth\nDepartment: Finance/);
+  // the example access request CCs the personal email too
+  const hd2 = setup();
+  const ex = hd2.api('adminRequestTypes')[0];
+  hd2.as(VP);
+  const t2 = hd2.api('submitRequest', { typeId: ex.id, answers: { first_name: 'Noa', last_name: 'Katz', role: 'Staff', start_date: isoIn(10), personal_email: 'Noa@Gmail.com', access_needed: ['Laptop or computer'], laptop: 'New' } });
+  assert.deepEqual(t2.watchers, ['noa@gmail.com']);
+  hd2.as(AGENT);
+  assert.ok(hd2.api('getTicket', { id: t2.id }).tasks.some((x) => x.title === 'Prepare laptop (New)'), 'laptop code fixed');
+});
+
+test('the example form saved before this update gets the personal-email CC and its laptop code repaired', () => {
+  const hd = setup();
+  const ex = hd.api('adminRequestTypes')[0];
+  // make it look like the copy saved by the earlier version
+  const old = JSON.parse(JSON.stringify(ex));
+  const pe = old.fields.find((f) => f.key === 'personal_email');
+  delete pe.ccTicket;
+  pe.help = 'Where we send their sign-in details.';
+  old.fields.find((f) => f.key === 'laptop').key = 'new_laptop_or_reuse_an_existin';
+  old.fields.forEach((f) => f.showIf && f.showIf.when.forEach((c) => c.field === 'laptop' && (c.field = 'new_laptop_or_reuse_an_existin')));
+  old.tasks.forEach((t) => (t.title = t.title.replace('{laptop}', '{new_laptop_or_reuse_an_existing_one}')));
+  hd.g('Db.table("RequestTypes").update(' + JSON.stringify(ex.id) + ', ' + JSON.stringify({ fields: old.fields, tasks: old.tasks }) + ')');
+  for (const k of ['REQUEST_TYPES_CC_MIGRATED', 'REQUEST_TYPES_CODES_REPAIRED']) hd.props.delete(k);
+  hd.as(VP);
+  const t = hd.api('submitRequest', { typeId: ex.id, answers: { first_name: 'Noa', last_name: 'Katz', role: 'Staff', start_date: isoIn(10), personal_email: 'noa@gmail.com', access_needed: ['Laptop or computer'], new_laptop_or_reuse_an_existin: 'Reuse existing' } });
+  assert.deepEqual(t.watchers, ['noa@gmail.com']);
+  hd.as(ADMIN);
+  const after = hd.api('adminRequestTypes')[0];
+  assert.equal(after.fields.find((f) => f.key === 'personal_email').ccTicket, true);
+  assert.match(after.fields.find((f) => f.key === 'personal_email').help, /CC’d/);
+  assert.ok(after.tasks.some((x) => x.title === 'Prepare laptop ({new_laptop_or_reuse_an_existin})'));
+  assert.ok(hd.api('getTicket', { id: t.id }).tasks.some((x) => x.title === 'Prepare laptop (Reuse existing)'));
+});

@@ -663,10 +663,12 @@ const Api = {
     },
     submitRequest(user, a) {
       user = Api.persist(user);
+      Forms.migrate();
       return Api.view(Forms.submit(user, a));
     },
     adminRequestTypes() {
       Forms.seed();
+      Forms.migrate();
       return Forms.all();
     },
     saveRequestType(user, a) {

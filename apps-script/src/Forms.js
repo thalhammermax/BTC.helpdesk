@@ -185,6 +185,7 @@ const Forms = {
       }
       if (type === 'text' || type === 'textarea') out.maxLength = Math.max(0, Math.min(5000, Math.round(Number(f.maxLength)) || 0));
       if (Forms.CHOICE_TYPES.indexOf(type) >= 0) out.allowOther = !!f.allowOther;
+      if (type === 'email') out.ccTicket = !!f.ccTicket;
       if (Forms.CHOICE_TYPES.indexOf(type) >= 0) {
         out.options = (Array.isArray(f.options) ? f.options : String(f.options || '').split('\n'))
           .map((o) => String(o).trim())
@@ -201,19 +202,30 @@ const Forms = {
       return v;
     };
     const prio = (p) => (HD.PRIORITIES.indexOf(p) >= 0 ? p : '');
+    // Answer codes like {first_name} can be used in the subject, description, tags, CC and task names.
+    const codes = inputKeys.concat(Forms.EXTRA_CODES);
+    const checkCodes = (text, where) => {
+      String(text || '').replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
+        if (codes.indexOf(k) < 0) throw new Error(where + ': {' + k + '} isn’t an answer code in this form.');
+        return m;
+      });
+      return text;
+    };
+    const tplEmail = (e, where) => (/\{[a-z0-9_]+\}/.test(e) ? checkCodes(String(e).trim(), where) : email(e));
+    const tplTag = (t, where) => checkCodes(String(t).trim(), where);
     const rules = (a.rules || []).map((r, i) => ({
       name: String(r.name || 'Rule ' + (i + 1)).slice(0, 200),
       condition: Forms.cleanGroup(r.condition, inputKeys, 'Rule ' + (i + 1)),
       setPriority: prio(r.setPriority),
       setTeamId: String(r.setTeamId || ''),
       setAssignee: email(r.setAssignee || ''),
-      addTags: Rules.parseList(r.addTags),
-      addWatchers: Rules.parseList(r.addWatchers).map(email),
+      addTags: Rules.parseList(r.addTags).map((t) => tplTag(t, 'Rule ' + (i + 1) + ' tags')),
+      addWatchers: Rules.parseList(r.addWatchers).map((e) => tplEmail(e, 'Rule ' + (i + 1) + ' CC')),
     }));
     const tasks = (a.tasks || [])
       .filter((t) => String(t.title || '').trim())
       .map((t, i) => ({
-        title: String(t.title).trim().slice(0, 300),
+        title: checkCodes(String(t.title).trim().slice(0, 300), 'Task ' + (i + 1)),
         assigneeEmail: email(t.assigneeEmail || ''),
         condition: Forms.cleanGroup(t.condition, inputKeys, 'Task ' + (i + 1)),
       }));
@@ -228,13 +240,14 @@ const Forms = {
       icon: String(a.icon || '📋').slice(0, 4),
       enabled: a.enabled !== false,
       audience,
-      watchers: Rules.parseList(a.watchers).map(email),
-      subjectTemplate: String(a.subjectTemplate || '').slice(0, 300),
+      watchers: Rules.parseList(a.watchers).map((e) => tplEmail(e, 'Always CC')),
+      subjectTemplate: checkCodes(String(a.subjectTemplate || '').slice(0, 300), 'Subject'),
+      descriptionTemplate: checkCodes(String(a.descriptionTemplate || '').slice(0, 5000), 'Description'),
       priority: prio(a.priority) || 'NORMAL',
       categoryId: String(a.categoryId || ''),
       teamId: String(a.teamId || ''),
       assigneeEmail: email(a.assigneeEmail || ''),
-      tags: Rules.parseList(a.tags),
+      tags: Rules.parseList(a.tags).map((t) => tplTag(t, 'Tags')),
       autoResolve: !!a.autoResolve,
       fields,
       rules,
@@ -261,12 +274,34 @@ const Forms = {
     return String(v);
   },
 
-  fill(template, fields, answers) {
+  /** Codes every form has, besides its own answers. */
+  EXTRA_CODES: ['form_name', 'submitter_name', 'submitter_email', 'answers', 'today'],
+
+  fill(template, fields, answers, extra) {
     return String(template || '').replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
+      if (extra && k in extra) return extra[k];
       const f = fields.find((x) => x.key === k);
       return f ? Forms.format(f, answers[k]) : m;
     });
   },
+
+  /** A filled tag template → tags (an answer with several values gives several tags). */
+  tagsFrom(template, fields, answers, extra) {
+    return Forms.fill(template, fields, answers, extra)
+      .split(',')
+      .map((t) => t.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_\-.]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, ''))
+      .filter(Boolean);
+  },
+
+  /** A filled CC template → valid email addresses only. */
+  emailsFrom(template, fields, answers, extra) {
+    return Forms.fill(template, fields, answers, extra)
+      .split(/[\s,;]+/)
+      .map((e) => e.trim().toLowerCase())
+      .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+  },
+
+  DEFAULT_DESCRIPTION: '{form_name} submitted by {submitter_name} <{submitter_email}>\n\n{answers}',
 
   /** Check the submitted answers against the form (types, options, required, visibility). */
   validate(type, raw) {
@@ -331,9 +366,10 @@ const Forms = {
       if (f.key in answers && !Logic.isEmpty(answers[f.key])) lines.push(f.label + ': ' + Forms.format(f, answers[f.key]));
     }
     if (a.note && String(a.note).trim()) lines.push('', 'Notes: ' + String(a.note).trim());
-    const description = (type.name + ' submitted by ' + user.name + ' <' + user.email + '>\n\n' + lines.join('\n')).replace(/\n{3,}/g, '\n\n').trim();
+    const extra = { form_name: type.name, submitter_name: user.name || user.email, submitter_email: user.email, answers: lines.join('\n').replace(/^\n+/, ''), today: Forms.format({ type: 'date' }, Forms.today()) };
+    const description = Forms.fill(type.descriptionTemplate || Forms.DEFAULT_DESCRIPTION, fields, answers, extra).replace(/\n{3,}/g, '\n\n').trim() || type.name;
 
-    let subject = Forms.fill(type.subjectTemplate, fields, answers).replace(/\s+/g, ' ').trim();
+    let subject = Forms.fill(type.subjectTemplate, fields, answers, extra).replace(/\s+/g, ' ').trim();
     if (!subject) {
       const firstText = fields.find((f) => (f.type === 'text' || f.type === 'email') && answers[f.key]);
       subject = type.name + (firstText ? ': ' + answers[firstText.key] : '');
@@ -343,8 +379,18 @@ const Forms = {
     let priority = type.priority || 'NORMAL';
     let teamId = type.teamId || '';
     let assignee = type.assigneeEmail || '';
-    const tags = (type.tags || []).slice();
-    const watchers = (type.watchers || []).concat(Rules.parseList(a.watchers));
+    const tags = [];
+    const addTags = (list) => (list || []).forEach((t) => Forms.tagsFrom(t, fields, answers, extra).forEach((x) => tags.indexOf(x) < 0 && tags.push(x)));
+    addTags(type.tags);
+    const watchers = [];
+    const addCc = (list) => (list || []).forEach((t) => Forms.emailsFrom(t, fields, answers, extra).forEach((x) => watchers.indexOf(x) < 0 && x !== user.email && watchers.push(x)));
+    addCc(type.watchers);
+    addCc(Rules.parseList(a.watchers));
+    // Email answers marked "CC on the ticket" (e.g. the new person's personal email) follow the ticket.
+    for (const f of type.fields || []) {
+      const v = String(answers[f.key] || '').trim().toLowerCase();
+      if (f.type === 'email' && f.ccTicket && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) && v !== user.email && watchers.indexOf(v) < 0) watchers.push(v);
+    }
     const matched = [];
     for (const r of type.rules || []) {
       if (!Logic.passes(r.condition, answers, today)) continue;
@@ -352,8 +398,8 @@ const Forms = {
       if (r.setPriority) priority = r.setPriority;
       if (r.setTeamId) teamId = r.setTeamId;
       if (r.setAssignee) assignee = r.setAssignee;
-      for (const t of r.addTags || []) if (tags.indexOf(t) < 0) tags.push(t);
-      for (const w of r.addWatchers || []) watchers.push(w);
+      addTags(r.addTags);
+      addCc(r.addWatchers);
     }
     // Route like the normal rules would: the team (or the default team), then the team's next agent.
     if (!assignee) {
@@ -385,13 +431,47 @@ const Forms = {
     let n = 0;
     for (const t of type.tasks || []) {
       if (!Logic.passes(t.condition, answers, today)) continue;
-      Db.table('Tasks').insert({ id: Db.newId(), ticketId: ticket.id, title: Forms.fill(t.title, fields, answers), done: false, doneBy: '', doneAt: '', assigneeEmail: t.assigneeEmail || '', position: ++n, createdAt: now, createdBy: '' });
+      Db.table('Tasks').insert({ id: Db.newId(), ticketId: ticket.id, title: Forms.fill(t.title, fields, answers, extra).replace(/\s+/g, ' ').trim().slice(0, 300), done: false, doneBy: '', doneAt: '', assigneeEmail: t.assigneeEmail || '', position: ++n, createdAt: now, createdBy: '' });
     }
     if (n) Tickets.logEvent(ticket.id, '', 'tasks_added', { count: n });
     return ticket;
   },
 
   /** A ready-to-use example, added the first time an admin opens Request types. */
+  /** Fix codes in saved templates that point at a longer spelling of a real (shortened) answer code. */
+  repairCodes() {
+    const props = PropertiesService.getScriptProperties();
+    if (props.getProperty('REQUEST_TYPES_CODES_REPAIRED')) return;
+    props.setProperty('REQUEST_TYPES_CODES_REPAIRED', '1');
+    for (const t of Db.table('RequestTypes').all()) {
+      const keys = (t.fields || []).filter((f) => Forms.NO_INPUT.indexOf(f.type) < 0).map((f) => f.key);
+      const fix = (text) =>
+        String(text || '').replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
+          if (keys.indexOf(k) >= 0 || Forms.EXTRA_CODES.indexOf(k) >= 0) return m;
+          const real = keys.find((x) => k.indexOf(x) === 0);
+          return real ? '{' + real + '}' : m;
+        });
+      const tasks = (t.tasks || []).map((x) => Object.assign({}, x, { title: fix(x.title) }));
+      Db.table('RequestTypes').update(t.id, { tasks, subjectTemplate: fix(t.subjectTemplate) });
+    }
+  },
+
+  /** One-time update of the example form made before "CC on the ticket" existed: CC the personal email. */
+  migrate() {
+    Forms.repairCodes();
+    const props = PropertiesService.getScriptProperties();
+    if (props.getProperty('REQUEST_TYPES_CC_MIGRATED')) return;
+    props.setProperty('REQUEST_TYPES_CC_MIGRATED', '1');
+    for (const t of Db.table('RequestTypes').all()) {
+      const fields = t.fields || [];
+      const f = fields.find((x) => x.key === 'personal_email' && x.type === 'email' && !('ccTicket' in x));
+      if (!f) continue;
+      f.ccTicket = true;
+      if (f.help === 'Where we send their sign-in details.') f.help = 'They’ll be CC’d on this request, so they get its updates and their sign-in details.';
+      Db.table('RequestTypes').update(t.id, { fields });
+    }
+  },
+
   seed() {
     const props = PropertiesService.getScriptProperties();
     if (props.getProperty('REQUEST_TYPES_SEEDED')) return;
@@ -414,14 +494,14 @@ const Forms = {
         { label: 'Department', type: 'select', options: 'Administration\nEducation\nFinance\nFacilities\nProgramming\nOther' },
         { label: 'Start date', type: 'date', required: true },
         { label: 'End date', type: 'date', help: 'When their access should end.', showIf: c('role', 'equals', 'Contractor') },
-        { label: 'Personal email', type: 'email', required: true, help: 'Where we send their sign-in details.' },
+        { label: 'Personal email', type: 'email', required: true, ccTicket: true, help: 'They’ll be CC’d on this request, so they get its updates and their sign-in details.' },
         { label: 'Mobile phone', type: 'text' },
         { label: 'What they need', type: 'heading' },
         { label: 'Access needed', type: 'multiselect', required: true, options: 'Google account (email)\nShared drives\nBuilding / door access\nPhone extension\nLaptop or computer\nPrinting / copier code' },
         { label: 'Which shared drives?', type: 'textarea', required: true, showIf: c('access_needed', 'includes', 'Shared drives') },
         { label: 'Same access as (existing person)', type: 'text', help: 'Optional: someone whose access they should copy.', showIf: c('access_needed', 'includes', 'Shared drives') },
         { label: 'Which doors / hours?', type: 'text', showIf: c('access_needed', 'includes', 'Building / door access') },
-        { label: 'New laptop or reuse an existing one?', type: 'select', options: 'New\nReuse existing', showIf: c('access_needed', 'includes', 'Laptop or computer') },
+        { key: 'laptop', label: 'New laptop or reuse an existing one?', type: 'select', options: 'New\nReuse existing', showIf: c('access_needed', 'includes', 'Laptop or computer') },
         { label: 'Anything else we should know?', type: 'textarea' },
       ],
       rules: [
@@ -434,7 +514,7 @@ const Forms = {
         { title: 'Share drives: {which_shared_drives}', condition: c('access_needed', 'includes', 'Shared drives') },
         { title: 'Set up door access ({which_doors_hours})', condition: c('access_needed', 'includes', 'Building / door access') },
         { title: 'Assign a phone extension', condition: c('access_needed', 'includes', 'Phone extension') },
-        { title: 'Prepare laptop ({new_laptop_or_reuse_an_existing_one})', condition: c('access_needed', 'includes', 'Laptop or computer') },
+        { title: 'Prepare laptop ({laptop})', condition: c('access_needed', 'includes', 'Laptop or computer') },
         { title: 'Set up printing / copier code', condition: c('access_needed', 'includes', 'Printing / copier code') },
         { title: 'Set access end date ({end_date})', condition: c('role', 'equals', 'Contractor') },
         { title: 'Send sign-in details to {personal_email} (use a password link)' },
