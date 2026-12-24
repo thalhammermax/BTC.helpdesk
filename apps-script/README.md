@@ -183,3 +183,11 @@ node test/dev-server.mjs     # preview the UI at http://localhost:8787/?as=someo
 ```
 
 The preview server seeds sample tickets. The `as` parameter picks who you are. `max.thalhammer@beth-tikvah.org` is an admin, `rachel.cohen@beth-tikvah.org` is an agent, and any other address is a requester.
+
+## Live deployment
+
+- **Script project** (owned by helpdesk@): https://script.google.com/d/18h2jVngm2tR6Dszgdr2N3biHHpNTTkF84d_CjDPZpolcpJtRF8g1pnua/edit
+- **Web app:** https://script.google.com/a/macros/beth-tikvah.org/s/AKfycbxq1dQsHIebA-aOH3n7RMwsmSrRYtEbV-uzyWMVQafKBaep_d7Uau2PFbye_7qLedM/exec
+- **To ship an update:**
+  1. `cp .clasp.json.example .clasp.json && clasp login`, signed in as helpdesk@.
+  2. `npm run deploy`. This runs the tests, uploads the code and moves the same deployment to a new version, so the URL never changes.

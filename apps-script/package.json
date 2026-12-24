@@ -4,7 +4,7 @@
   "description": "Beth Tikvah help desk on Google Apps Script",
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "push": "clasp push",
-    "deploy": "clasp push && clasp deploy --deploymentId \"$DEPLOYMENT_ID\" --description \"$(git rev-parse --short HEAD)\""
+    "push": "clasp push --force",
+    "deploy": "npm test && clasp push --force && clasp create-deployment --deploymentId AKfycbxq1dQsHIebA-aOH3n7RMwsmSrRYtEbV-uzyWMVQafKBaep_d7Uau2PFbye_7qLedM --description \"Update\""
   }
 }
