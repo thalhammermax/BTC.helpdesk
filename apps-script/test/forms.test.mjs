@@ -127,3 +127,59 @@ test('custom type: audience, rules set team/assignee/cc, auto-resolve when tasks
   hd.as(ANA);
   assert.ok(!hd.api('requestTypes').some((x) => x.name === 'Equipment loan'));
 });
+
+test('richer controls: sections hide their questions, Other answers, limits, new types', () => {
+  const hd = setup();
+  const c = (field, op, value) => ({ match: 'all', when: [{ field, op, value: value || '' }] });
+  const { saved } = hd.api('saveRequestType', {
+    name: 'Event tech',
+    fields: [
+      { label: 'Event name', type: 'text', required: true, maxLength: 20 },
+      { label: 'Location', type: 'radio', options: 'Sanctuary\nSocial hall', allowOther: true, required: true },
+      { label: 'Needs livestream', type: 'yesno', required: true },
+      { label: 'Livestream', type: 'heading', showIf: c('needs_livestream', 'equals', 'Yes') },
+      { label: 'About streaming', type: 'paragraph', help: 'We use YouTube.' },
+      { label: 'Stream link', type: 'url', required: true },
+      { label: 'Contact phone', type: 'phone', required: true },
+      { label: 'Logistics', type: 'heading' },
+      { label: 'Event date', type: 'date', required: true, min: 'today' },
+      { label: 'Start time', type: 'time' },
+      { label: 'Guests', type: 'number', min: '1', max: '500', width: 'half' },
+      { label: 'Extras', type: 'multiselect', options: 'Mic\nProjector', allowOther: true },
+    ],
+    tasks: [{ title: 'Set up stream for {event_name}', condition: c('needs_livestream', 'equals', 'Yes') }],
+  });
+  assert.equal(saved.fields.find((f) => f.key === 'guests').width, 'half');
+  assert.throws(() => hd.api('saveRequestType', { name: 'x', fields: [{ label: 'A', type: 'heading' }, { label: 'B', type: 'text', showIf: c('a', 'isSet') }] }), /later or doesn’t exist/, 'sections can’t be a condition');
+  assert.throws(() => hd.api('saveRequestType', { name: 'x', fields: [{ label: 'D', type: 'date', min: 'tomorrow' }] }), /yyyy-mm-dd/);
+
+  hd.as(ANA);
+  const base = { event_name: 'Gala', location: 'Rooftop', event_date: isoIn(5), extras: ['Mic', 'Fog machine'] };
+  // section off → its required questions aren't required, and their answers are dropped
+  let t = hd.api('submitRequest', { typeId: saved.id, answers: { ...base, needs_livestream: 'No', stream_link: 'not a url', contact_phone: 'x' } });
+  hd.as(ADMIN);
+  let d = hd.api('getTicket', { id: t.id });
+  const val = (l) => (d.request.rows.find((r) => r.label === l) || {}).value;
+  assert.equal(val('Location'), 'Rooftop', 'Other answer kept');
+  assert.equal(val('Extras'), 'Mic, Fog machine');
+  assert.equal(val('Stream link'), undefined);
+  assert.equal(d.tasks.length, 0);
+  assert.doesNotMatch(d.description, /Livestream —/);
+  // section on → its questions are required and validated
+  hd.as(ANA);
+  assert.throws(() => hd.api('submitRequest', { typeId: saved.id, answers: { ...base, needs_livestream: 'Yes' } }), /Stream link/);
+  assert.throws(() => hd.api('submitRequest', { typeId: saved.id, answers: { ...base, needs_livestream: 'Yes', stream_link: 'youtube', contact_phone: '555-1234' } }), /web address/);
+  assert.throws(() => hd.api('submitRequest', { typeId: saved.id, answers: { ...base, needs_livestream: 'Yes', stream_link: 'https://y.tube/x', contact_phone: 'call me' } }), /phone/);
+  const ok = { ...base, needs_livestream: 'Yes', stream_link: 'https://y.tube/x', contact_phone: '(555) 123-4567' };
+  assert.throws(() => hd.api('submitRequest', { typeId: saved.id, answers: { ...ok, needs_livestream: 'Maybe' } }), /yes or no/);
+  assert.throws(() => hd.api('submitRequest', { typeId: saved.id, answers: { ...ok, event_date: isoIn(-2) } }), /past/);
+  assert.throws(() => hd.api('submitRequest', { typeId: saved.id, answers: { ...ok, guests: '900' } }), /at most 500/);
+  assert.throws(() => hd.api('submitRequest', { typeId: saved.id, answers: { ...ok, event_name: 'A'.repeat(30) } }), /at most 20 characters/);
+  assert.throws(() => hd.api('submitRequest', { typeId: saved.id, answers: { ...ok, start_time: '7pm' } }), /time/);
+  t = hd.api('submitRequest', { typeId: saved.id, answers: { ...ok, start_time: '19:30', guests: '120' } });
+  hd.as(ADMIN);
+  d = hd.api('getTicket', { id: t.id });
+  assert.deepEqual(d.tasks.map((x) => x.title), ['Set up stream for Gala']);
+  assert.match(d.description, /— Livestream —/);
+  assert.doesNotMatch(d.description, /We use YouTube/, 'info text is not an answer');
+});

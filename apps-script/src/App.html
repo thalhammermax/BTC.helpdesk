@@ -1144,13 +1144,50 @@
       if (!list.length) return true;
       return g.match === 'any' ? list.some((c) => Logic.test(c, answers, today)) : list.every((c) => Logic.test(c, answers, today));
     },
+    /** {answers: visible answers only, on: {key: shown?}}. A section hides everything up to the next section. */
+    evaluate(fields, raw, today) {
+      const answers = {};
+      const on = {};
+      let sectionOn = true;
+      for (const f of fields) {
+        if (f.type === 'heading') {
+          sectionOn = Logic.passes(f.showIf, answers, today);
+          on[f.key] = sectionOn;
+          continue;
+        }
+        const show = sectionOn && Logic.passes(f.showIf, answers, today);
+        on[f.key] = show;
+        if (show && f.type !== 'paragraph') answers[f.key] = raw[f.key];
+      }
+      return { answers, on };
+    },
   };
   const todayIso = () => {
     const d = new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   };
-  const OP_LABELS = { equals: 'is', notEquals: 'is not', includes: 'includes', notIncludes: 'doesn’t include', isSet: 'is filled in / ticked', isNotSet: 'is empty / not ticked', withinDays: 'is within (days from today)', greaterThan: 'is more than', lessThan: 'is less than' };
-  const FIELD_TYPE_LABELS = { text: 'Short text', textarea: 'Long text', email: 'Email', date: 'Date', number: 'Number', select: 'Dropdown (pick one)', multiselect: 'Checkboxes (pick any)', checkbox: 'Yes / no tick box', heading: 'Section heading' };
+  const NO_INPUT = ['heading', 'paragraph'];
+  const CHOICE = ['select', 'radio', 'multiselect'];
+  const OP_LABELS = { equals: 'is', notEquals: 'is not', includes: 'includes', notIncludes: 'doesn’t include', isSet: 'is answered / ticked', isNotSet: 'is blank / not ticked', withinDays: 'is within … days from today', greaterThan: 'is more than', lessThan: 'is less than' };
+  const FIELD_TYPES = {
+    text: { label: 'Short answer', icon: 'Aa', group: 'Text' },
+    textarea: { label: 'Paragraph', icon: '¶', group: 'Text' },
+    email: { label: 'Email address', icon: '@', group: 'Text' },
+    phone: { label: 'Phone number', icon: '☎', group: 'Text' },
+    url: { label: 'Web address', icon: '🔗', group: 'Text' },
+    select: { label: 'Dropdown', icon: '▾', group: 'Choice' },
+    radio: { label: 'Multiple choice (pick one)', icon: '◉', group: 'Choice' },
+    multiselect: { label: 'Checkboxes (pick any)', icon: '☑', group: 'Choice' },
+    yesno: { label: 'Yes / No', icon: '⇄', group: 'Choice' },
+    checkbox: { label: 'Single tick box', icon: '✓', group: 'Choice' },
+    number: { label: 'Number', icon: '#', group: 'Number & date' },
+    date: { label: 'Date', icon: '📅', group: 'Number & date' },
+    time: { label: 'Time', icon: '🕒', group: 'Number & date' },
+    heading: { label: 'Section', icon: '§', group: 'Layout' },
+    paragraph: { label: 'Info text', icon: 'ℹ', group: 'Layout' },
+  };
+  const OTHER = '__other__';
+  const dateLimit = (v) => (v === 'today' ? todayIso() : v || '');
 
   /** The portal's "what do you need?" page. */
   function requestChooser(main) {
@@ -1169,43 +1206,79 @@
     );
   }
 
-  function formFieldHtml(f) {
-    const id = 'q-' + f.key;
-    const req = f.required ? ' <span class="req">*</span>' : '';
+  /** One question as it appears to the person filling in the form. prefix keeps ids unique (the builder's test tab). */
+  function formFieldHtml(f, prefix) {
+    prefix = prefix || 'q';
+    const id = prefix + '-' + f.key;
+    const nm = esc(f.key);
+    const req = f.required ? ' <span class="req" title="Required">*</span>' : '';
     const help = f.help ? '<div class="hint">' + esc(f.help) + '</div>' : '';
-    if (f.type === 'heading') return '<div class="q q-heading" data-q="' + esc(f.key) + '"><h3>' + esc(f.label) + '</h3>' + help + '</div>';
+    const wide = f.width === 'half' ? ' half' : '';
+    const def = f.default == null ? '' : f.default;
+    if (f.type === 'heading') return '<div class="q q-heading" data-q="' + nm + '"><h3>' + esc(f.label) + '</h3>' + help + '</div>';
+    if (f.type === 'paragraph') return '<div class="q q-info" data-q="' + nm + '">' + (f.label ? '<strong>' + esc(f.label) + '</strong>' : '') + (f.help ? '<div>' + esc(f.help) + '</div>' : '') + '</div>';
+    if (f.type === 'checkbox') return '<div class="q' + wide + '" data-q="' + nm + '"><label class="check"><input type="checkbox" name="' + nm + '"' + (def === 'true' || def === true ? ' checked' : '') + '> ' + esc(f.label) + req + '</label>' + help + '</div>';
+    const opts_ = f.type === 'yesno' ? ['Yes', 'No'] : f.options || [];
+    const otherBox = (shown) => '<input class="other-text" name="' + nm + '__other" placeholder="Please specify"' + (shown ? '' : ' hidden') + '>';
     let input;
-    if (f.type === 'textarea') input = '<textarea id="' + id + '" name="' + esc(f.key) + '" rows="3"></textarea>';
-    else if (f.type === 'select') input = '<select id="' + id + '" name="' + esc(f.key) + '"><option value="">— choose —</option>' + f.options.map((o) => '<option>' + esc(o) + '</option>').join('') + '</select>';
-    else if (f.type === 'multiselect') input = '<div class="checks">' + f.options.map((o) => '<label class="check"><input type="checkbox" name="' + esc(f.key) + '" value="' + esc(o) + '"> ' + esc(o) + '</label>').join('') + '</div>';
-    else if (f.type === 'checkbox') return '<div class="q" data-q="' + esc(f.key) + '"><label class="check"><input type="checkbox" name="' + esc(f.key) + '"> ' + esc(f.label) + req + '</label>' + help + '</div>';
-    else input = '<input id="' + id + '" name="' + esc(f.key) + '" type="' + (f.type === 'email' ? 'email' : f.type === 'date' ? 'date' : 'text') + '"' + (f.type === 'number' ? ' inputmode="decimal"' : '') + (f.type === 'email' ? ' autocomplete="off"' : '') + '>';
-    return '<div class="q field" data-q="' + esc(f.key) + '"><label for="' + id + '">' + esc(f.label) + req + '</label>' + input + help + '</div>';
+    if (f.type === 'textarea') input = '<textarea id="' + id + '" name="' + nm + '" rows="3" placeholder="' + esc(f.placeholder || '') + '"' + (f.maxLength ? ' maxlength="' + f.maxLength + '"' : '') + '>' + esc(def) + '</textarea>';
+    else if (f.type === 'select')
+      input =
+        '<select id="' + id + '" name="' + nm + '"><option value="">' + esc(f.placeholder || '— choose —') + '</option>' + opts_.map((o) => '<option' + (o === def ? ' selected' : '') + '>' + esc(o) + '</option>').join('') +
+        (f.allowOther ? '<option value="' + OTHER + '">Other…</option>' : '') + '</select>' + (f.allowOther ? otherBox(false) : '');
+    else if (f.type === 'radio' || f.type === 'yesno')
+      input =
+        '<div class="choices' + (f.type === 'yesno' ? ' inline' : '') + '" role="radiogroup">' + opts_.map((o) => '<label class="check"><input type="radio" name="' + nm + '" value="' + esc(o) + '"' + (o === def ? ' checked' : '') + '> ' + esc(o) + '</label>').join('') +
+        (f.allowOther ? '<label class="check"><input type="radio" name="' + nm + '" value="' + OTHER + '"> Other</label>' + otherBox(false) : '') + '</div>';
+    else if (f.type === 'multiselect') {
+      const defs = Array.isArray(def) ? def : String(def).split(',').map((x) => x.trim()).filter(Boolean);
+      input =
+        '<div class="choices">' + opts_.map((o) => '<label class="check"><input type="checkbox" name="' + nm + '" value="' + esc(o) + '"' + (defs.indexOf(o) >= 0 ? ' checked' : '') + '> ' + esc(o) + '</label>').join('') +
+        (f.allowOther ? '<label class="check"><input type="checkbox" name="' + nm + '" value="' + OTHER + '"> Other</label>' + otherBox(false) : '') + '</div>';
+    } else {
+      const t = { email: 'email', date: 'date', time: 'time', url: 'url', phone: 'tel' }[f.type] || 'text';
+      const lim = f.type === 'date' ? (f.min ? ' min="' + esc(dateLimit(f.min)) + '"' : '') + (f.max ? ' max="' + esc(dateLimit(f.max)) + '"' : '') : '';
+      const v = f.type === 'date' && def === 'today' ? todayIso() : def;
+      input =
+        '<input id="' + id + '" name="' + nm + '" type="' + t + '" value="' + esc(v) + '" placeholder="' + esc(f.placeholder || '') + '"' + lim + (f.type === 'number' ? ' inputmode="decimal"' : '') + (f.maxLength ? ' maxlength="' + f.maxLength + '"' : '') + (f.type === 'email' ? ' autocomplete="off"' : '') + '>';
+    }
+    return '<div class="q field' + wide + '" data-q="' + nm + '"><label for="' + id + '">' + esc(f.label) + req + '</label>' + input + help + '</div>';
   }
 
   function readAnswers(form, fields) {
     const out = {};
+    const otherText = (k) => (form.elements[k + '__other'] ? form.elements[k + '__other'].value.trim() : '');
     for (const f of fields) {
-      if (f.type === 'heading') continue;
-      if (f.type === 'multiselect') out[f.key] = $$('[name="' + f.key + '"]:checked', form).map((x) => x.value);
-      else if (f.type === 'checkbox') out[f.key] = !!(form.elements[f.key] && form.elements[f.key].checked);
-      else out[f.key] = form.elements[f.key] ? form.elements[f.key].value.trim() : '';
+      if (NO_INPUT.indexOf(f.type) >= 0) continue;
+      const k = f.key;
+      if (f.type === 'multiselect') {
+        const vals = $$('[name="' + k + '"]:checked', form).map((x) => x.value);
+        out[k] = vals.map((x) => (x === OTHER ? otherText(k) : x)).filter(Boolean);
+      } else if (f.type === 'radio' || f.type === 'yesno') {
+        const c = $('[name="' + k + '"]:checked', form);
+        out[k] = !c ? '' : c.value === OTHER ? otherText(k) : c.value;
+      } else if (f.type === 'checkbox') out[k] = !!(form.elements[k] && form.elements[k].checked);
+      else if (f.type === 'select') out[k] = form.elements[k] ? (form.elements[k].value === OTHER ? otherText(k) : form.elements[k].value) : '';
+      else out[k] = form.elements[k] ? form.elements[k].value.trim() : '';
     }
     return out;
   }
 
-  /** Show only the questions whose conditions pass; hidden answers count as empty. */
+  /** Show only the items whose conditions (and section) pass; returns the visible answers. */
   function applyVisibility(form, fields) {
-    const raw = readAnswers(form, fields);
-    const visible = {};
-    const today = todayIso();
+    // "Other" boxes appear when Other is picked
+    $$('.other-text', form).forEach((box) => {
+      const k = box.name.replace(/__other$/, '');
+      const sel = form.elements[k];
+      const picked = sel && sel.tagName === 'SELECT' ? sel.value === OTHER : !!$('[name="' + k + '"][value="' + OTHER + '"]:checked', form);
+      box.hidden = !picked;
+    });
+    const res = Logic.evaluate(fields, readAnswers(form, fields), todayIso());
     for (const f of fields) {
-      const show = Logic.passes(f.showIf, visible, today);
       const el = $('[data-q="' + f.key + '"]', form);
-      if (el) el.hidden = !show;
-      if (show && f.type !== 'heading') visible[f.key] = raw[f.key];
+      if (el) el.hidden = !res.on[f.key];
     }
-    return visible;
+    return res.answers;
   }
 
   async function requestForm(main, typeId) {
@@ -1218,11 +1291,11 @@
     const fields = type.fields || [];
     main.innerHTML =
       '<div class="muted small">' + link('new', {}, '← All requests') + '</div><h1>' + esc(type.icon || '📋') + ' ' + esc(type.name) + '</h1>' + (type.description ? '<p class="muted">' + esc(type.description) + '</p>' : '') +
-      '<form class="card stack" id="rq" style="max-width:760px" novalidate>' +
-      fields.map(formFieldHtml).join('') +
-      '<label class="field">CC (optional)<input name="__watchers" placeholder="Others to keep informed, comma separated"></label>' +
-      '<label class="field">Attachments<input type="file" name="__files" multiple></label>' +
-      '<div class="row"><button class="btn primary" type="submit">Submit request</button><span class="hint">You’ll get email updates on this request.</span></div></form>';
+      '<form class="card" id="rq" style="max-width:760px" novalidate><div class="form-grid">' +
+      fields.map((f) => formFieldHtml(f)).join('') +
+      '<label class="field q">CC (optional)<input name="__watchers" placeholder="Others to keep informed, comma separated"></label>' +
+      '<label class="field q">Attachments<input type="file" name="__files" multiple></label></div>' +
+      '<div class="row" style="margin-top:14px"><button class="btn primary" type="submit">Submit request</button><span class="hint">You’ll get email updates on this request.</span></div></form>';
     const form = $('#rq');
     applyVisibility(form, fields);
     form.addEventListener('input', () => applyVisibility(form, fields));
@@ -1230,13 +1303,16 @@
     form.onsubmit = async (e) => {
       e.preventDefault();
       const answers = applyVisibility(form, fields);
-      // friendly check before sending (the server checks again)
+      // friendly check before sending (the server checks everything again)
       for (const f of fields) {
-        if (!(f.key in answers) || !f.required || !Logic.isEmpty(answers[f.key])) continue;
-        toast('Please fill in “' + f.label + '”.', true);
+        if (!(f.key in answers)) continue;
         const el = $('[data-q="' + f.key + '"] input, [data-q="' + f.key + '"] select, [data-q="' + f.key + '"] textarea', form);
-        if (el) el.focus();
-        return;
+        const bad = f.required && Logic.isEmpty(answers[f.key]) ? 'Please fill in “' + f.label + '”.' : el && el.validity && !el.validity.valid ? '“' + f.label + '”: ' + el.validationMessage : '';
+        if (bad) {
+          toast(bad, true);
+          if (el) el.focus();
+          return;
+        }
       }
       const done = busy($('button[type=submit]', form), 'Submitting…');
       try {
@@ -1341,19 +1417,19 @@
     if (!current()) return;
     main.innerHTML =
       '<div class="topline"><h1>Request types</h1><button class="btn primary" id="add">+ New request type</button></div>' +
-      '<p class="muted">Forms people can choose from under <strong>New request</strong>. Each can show questions based on earlier answers, set priority/team/assignee with rules, and add a task checklist for agents.</p>' +
+      '<p class="muted">Forms people can choose from under <strong>New request</strong>. Questions can branch on earlier answers; rules route the ticket; tasks become a checklist for agents.</p>' +
       (list.length
-        ? '<div class="card" style="padding:0"><table class="list"><thead><tr><th></th><th>Request type</th><th>Fields</th><th>Rules</th><th>Tasks</th><th></th></tr></thead><tbody>' +
+        ? '<div class="stack">' +
           list
             .map(
               (t, i) =>
-                '<tr class="' + (t.enabled ? '' : 'rule-off') + '"><td style="font-size:20px">' + esc(t.icon || '📋') + '</td><td><strong>' + esc(t.name) + '</strong>' + (t.enabled ? '' : ' <span class="muted small">(off)</span>') +
-                '<div class="muted small">' + esc((t.audience || []).length ? 'Only: ' + t.audience.join(', ') : 'Everyone') + '</div></td><td>' + (t.fields || []).filter((f) => f.type !== 'heading').length + '</td><td>' + (t.rules || []).length + '</td><td>' + (t.tasks || []).length + '</td>' +
-                '<td><div class="row" style="justify-content:flex-end"><button class="btn sm" data-mv="' + esc(t.id) + '" data-dir="-1"' + (i === 0 ? ' disabled' : '') + '>↑</button><button class="btn sm" data-mv="' + esc(t.id) + '" data-dir="1"' + (i === list.length - 1 ? ' disabled' : '') + '>↓</button>' +
-                link('new', { type: t.id }, 'Try it', 'btn sm') + link('admin-request-type', { id: t.id }, 'Edit', 'btn sm') + '</div></td></tr>',
+                '<div class="card rt-row' + (t.enabled ? '' : ' rule-off') + '"><div class="type-icon">' + esc(t.icon || '📋') + '</div><div class="rt-row-main"><strong>' + esc(t.name) + '</strong>' + (t.enabled ? '' : ' <span class="muted small">(off)</span>') +
+                '<div class="muted small">' + esc((t.audience || []).length ? 'Only: ' + t.audience.join(', ') : 'Everyone') + ' · ' + (t.fields || []).filter((f) => NO_INPUT.indexOf(f.type) < 0).length + ' questions · ' + (t.rules || []).length + ' rules · ' + (t.tasks || []).length + ' tasks</div></div>' +
+                '<div class="row rt-row-actions"><button class="btn sm" data-mv="' + esc(t.id) + '" data-dir="-1"' + (i === 0 ? ' disabled' : '') + ' title="Move up">↑</button><button class="btn sm" data-mv="' + esc(t.id) + '" data-dir="1"' + (i === list.length - 1 ? ' disabled' : '') + ' title="Move down">↓</button>' +
+                '<button class="btn sm" data-dup="' + esc(t.id) + '">Duplicate</button>' + link('new', { type: t.id }, 'Try it', 'btn sm') + link('admin-request-type', { id: t.id }, 'Edit', 'btn sm primary') + '</div></div>',
             )
             .join('') +
-          '</tbody></table></div>'
+          '</div>'
         : '<div class="empty">No request types yet.</div>');
     $('#add').onclick = () => go('admin-request-type', { id: 'new' });
     $$('[data-mv]').forEach(
@@ -1364,33 +1440,53 @@
           render();
         }),
     );
+    $$('[data-dup]').forEach(
+      (b) =>
+        (b.onclick = async () => {
+          const src = list.find((t) => t.id === b.dataset.dup);
+          const copy = Object.assign(JSON.parse(JSON.stringify(src)), { id: undefined, name: src.name + ' (copy)', enabled: false });
+          try {
+            const out = await call('saveRequestType', copy);
+            toast('Copied — it starts switched off');
+            go('admin-request-type', { id: out.saved.id });
+          } catch (err) {
+            fail(err);
+          }
+        }),
+    );
   };
 
   function slugKey(label, taken) {
-    let base = String(label || 'field').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'field';
-    if (/^\d/.test(base)) base = 'f_' + base;
+    let base = String(label || 'question').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'question';
+    if (/^\d/.test(base)) base = 'q_' + base;
     let key = base;
     for (let i = 2; taken.indexOf(key) >= 0; i++) key = base + '_' + i;
     return key;
   }
 
+  /**
+   * The form builder. Left: outline of sections/questions (drag to reorder, + between items to insert,
+   * indented under the answer they depend on). Right: settings for the selected item.
+   * Other tabs: logic map, rules, tasks, ticket settings, and a test run of the form.
+   */
   PAGES['admin-request-type'] = async (main, r, current) => {
     const B = S.boot;
     const all = await call('adminRequestTypes');
     if (!current()) return;
     const found = all.find((t) => t.id === r.id);
+    const blank = { match: 'all', when: [] };
     const D = JSON.parse(
       JSON.stringify(
         found || {
           name: '', icon: '📋', description: '', enabled: true, audience: [], watchers: [], subjectTemplate: '', priority: 'NORMAL', categoryId: '', teamId: '', assigneeEmail: '', tags: [], autoResolve: false,
-          fields: [{ key: 'details', label: 'Details', type: 'textarea', required: true, help: '', showIf: { match: 'all', when: [] } }], rules: [], tasks: [],
+          fields: [{ key: 'details', label: 'What do you need?', type: 'textarea', required: true, help: '', showIf: blank }], rules: [], tasks: [],
         },
       ),
     );
     for (const k of ['audience', 'watchers', 'tags']) D[k] = (D[k] || []).join(', ');
     for (const f of D.fields) {
       f.showIf = f.showIf || { match: 'all', when: [] };
-      if (Array.isArray(f.options)) f.options = f.options.join('\n');
+      f.options = f.options || [];
     }
     for (const x of D.rules) {
       x.condition = x.condition || { match: 'all', when: [] };
@@ -1399,229 +1495,777 @@
     }
     for (const x of D.tasks) x.condition = x.condition || { match: 'all', when: [] };
 
-    const inputFields = (upto) => D.fields.slice(0, upto == null ? D.fields.length : upto).filter((f) => f.type !== 'heading');
-    const optionsOf = (f) => String(f.options || '').split('\n').map((o) => o.trim()).filter(Boolean);
-    const get = (path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), D);
-    const set = (path, v) => {
-      const ks = path.split('.');
-      const last = ks.pop();
-      ks.reduce((o, k) => o[k], D)[last] = v;
+    let tab = 'questions';
+    let sel = D.fields.length ? 0 : -1;
+    let dirty = false;
+    const mark = () => {
+      dirty = true;
+      const b = $('#rt-dirty');
+      if (b) b.hidden = false;
     };
-    const val = (path) => esc(get(path) == null ? '' : get(path));
 
-    function condHtml(path, fieldsAvail, emptyText) {
-      const g = get(path);
+    // ----- helpers -----
+    const isInput = (f) => NO_INPUT.indexOf(f.type) < 0;
+    const inputs = () => D.fields.filter(isInput);
+    const earlierInputs = (i) => D.fields.slice(0, i).filter(isInput);
+    const byKey = (k) => D.fields.find((f) => f.key === k);
+    const idxOf = (k) => D.fields.findIndex((f) => f.key === k);
+    const fname = (k) => (byKey(k) ? byKey(k).label || 'Untitled' : '(deleted question)');
+    const condText = (g) =>
+      (g.when || [])
+        .map((c) => '“' + fname(c.field) + '” ' + OP_LABELS[c.op].replace('…', c.value || '?') + (c.op === 'isSet' || c.op === 'isNotSet' || c.op === 'withinDays' ? '' : ' “' + c.value + '”'))
+        .join(g.match === 'any' ? ' or ' : ' and ');
+    const allGroups = () => [].concat(D.fields.map((f) => f.showIf), D.rules.map((x) => x.condition), D.tasks.map((x) => x.condition));
+    const opsFor = (f) =>
+      !f ? ['equals'] :
+      f.type === 'multiselect' ? ['includes', 'notIncludes', 'isSet', 'isNotSet'] :
+      f.type === 'checkbox' ? ['isSet', 'isNotSet'] :
+      f.type === 'date' ? ['withinDays', 'isSet', 'isNotSet'] :
+      f.type === 'number' ? ['equals', 'notEquals', 'greaterThan', 'lessThan', 'isSet', 'isNotSet'] :
+      f.type === 'select' || f.type === 'radio' || f.type === 'yesno' ? ['equals', 'notEquals', 'isSet', 'isNotSet'] :
+      ['equals', 'notEquals', 'includes', 'notIncludes', 'isSet', 'isNotSet'];
+    const choicesOf = (f) => (f.type === 'yesno' ? ['Yes', 'No'] : f.options || []);
+    /** Which earlier question an item hangs off (the latest one its condition mentions). */
+    const parentIdx = (f) => Math.max(-1, ...(f.showIf.when || []).map((c) => idxOf(c.field)));
+    const problems = (i) => {
+      const f = D.fields[i];
+      return (f.showIf.when || []).filter((c) => { const j = idxOf(c.field); return j < 0 || j >= i || !isInput(D.fields[j]); }).length;
+    };
+    const dependents = (key) => {
+      const out = [];
+      D.fields.forEach((f, i) => f.showIf.when.some((c) => c.field === key) && out.push({ kind: f.type === 'heading' ? 'Section' : 'Question', label: f.label || 'Untitled', i }));
+      D.rules.forEach((x, i) => x.condition.when.some((c) => c.field === key) && out.push({ kind: 'Rule', label: x.name, i }));
+      D.tasks.forEach((x, i) => x.condition.when.some((c) => c.field === key) && out.push({ kind: 'Task', label: x.title || 'Untitled task', i }));
+      return out;
+    };
+    const renameKey = (oldK, newK) => {
+      allGroups().forEach((g) => g.when.forEach((c) => c.field === oldK && (c.field = newK)));
+      const re = new RegExp('\\{' + oldK + '\\}', 'g');
+      D.subjectTemplate = String(D.subjectTemplate || '').replace(re, '{' + newK + '}');
+      D.tasks.forEach((x) => (x.title = String(x.title || '').replace(re, '{' + newK + '}')));
+    };
+    const newField = (type) => {
+      const taken = D.fields.map((f) => f.key);
+      const f = { _new: true, key: slugKey(type === 'heading' ? 'section' : type === 'paragraph' ? 'info' : 'question', taken), label: type === 'heading' ? 'New section' : type === 'paragraph' ? '' : '', type, required: false, help: '', placeholder: '', width: 'full', options: CHOICE.indexOf(type) >= 0 ? ['Option 1', 'Option 2'] : [], showIf: { match: 'all', when: [] } };
+      if (type === 'paragraph') f.help = 'Some helpful text for the person filling this in.';
+      return f;
+    };
+    /** Every condition must point at an earlier question. Returns a message if a reorder breaks that. */
+    const orderProblem = () => {
+      for (let i = 0; i < D.fields.length; i++)
+        for (const c of D.fields[i].showIf.when) {
+          const j = idxOf(c.field);
+          if (j >= i) return '“' + (D.fields[i].label || 'Untitled') + '” depends on “' + fname(c.field) + '”, which has to come before it.';
+        }
+      return '';
+    };
+    const keepScroll = (fn) => {
+      const y = window.scrollY;
+      const ol = $('#rt-outline');
+      const oy = ol ? ol.scrollTop : 0;
+      fn();
+      window.scrollTo(0, y);
+      if ($('#rt-outline')) $('#rt-outline').scrollTop = oy;
+    };
+
+    // ----- condition editor (shared by questions, rules and tasks) -----
+    function condEditor(owner, g, avail, emptyText) {
       const rows = g.when
         .map((c, i) => {
-          const f = fieldsAvail.find((x) => x.key === c.field) || fieldsAvail[0];
-          const ops = f && (f.type === 'multiselect' ? ['includes', 'notIncludes', 'isSet', 'isNotSet'] : f.type === 'checkbox' ? ['isSet', 'isNotSet'] : f.type === 'date' ? ['withinDays', 'isSet', 'isNotSet'] : f.type === 'number' ? ['equals', 'notEquals', 'greaterThan', 'lessThan', 'isSet', 'isNotSet'] : f.type === 'select' ? ['equals', 'notEquals', 'isSet', 'isNotSet'] : ['equals', 'notEquals', 'includes', 'notIncludes', 'isSet', 'isNotSet']);
-          const needsValue = c.op !== 'isSet' && c.op !== 'isNotSet';
-          const valueInput = !needsValue
+          const f = byKey(c.field);
+          const ops = opsFor(f);
+          const needs = c.op !== 'isSet' && c.op !== 'isNotSet';
+          const bad = !avail.some((a) => a.key === c.field);
+          const value = !needs
             ? ''
-            : f && (f.type === 'select' || f.type === 'multiselect')
-              ? '<select data-bind="' + path + '.when.' + i + '.value">' + opts(optionsOf(f).map((o) => ({ value: o, label: o })), c.value, '— choose —') + '</select>'
-              : '<input data-bind="' + path + '.when.' + i + '.value" value="' + esc(c.value || '') + '" placeholder="' + (c.op === 'withinDays' ? 'days, e.g. 3' : 'value') + '">';
+            : f && (CHOICE.indexOf(f.type) >= 0 || f.type === 'yesno')
+              ? '<select data-cond="' + owner + '" data-i="' + i + '" data-part="value">' + opts(choicesOf(f).map((o) => ({ value: o, label: o })), c.value, '— choose —') + '</select>'
+              : '<input data-cond="' + owner + '" data-i="' + i + '" data-part="value" value="' + esc(c.value || '') + '" placeholder="' + (c.op === 'withinDays' ? 'days, e.g. 3' : 'value') + '"' + (c.op === 'withinDays' || (f && f.type === 'number') ? ' inputmode="decimal"' : '') + '>';
           return (
-            '<div class="cond-row">' + (i ? '<span class="muted small cond-join">' + (g.match === 'any' ? 'or' : 'and') + '</span>' : '<span class="muted small cond-join">if</span>') +
-            '<select data-bind="' + path + '.when.' + i + '.field" data-rerender>' + fieldsAvail.map((x) => '<option value="' + esc(x.key) + '"' + (x.key === c.field ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('') + '</select>' +
-            '<select data-bind="' + path + '.when.' + i + '.op" data-rerender>' + (ops || []).map((o) => '<option value="' + o + '"' + (o === c.op ? ' selected' : '') + '>' + esc(OP_LABELS[o]) + '</option>').join('') + '</select>' +
-            valueInput + '<button type="button" class="btn sm" data-act="cond-del" data-path="' + path + '" data-i="' + i + '" aria-label="Remove condition">✕</button></div>'
+            '<div class="cond-row' + (bad ? ' bad' : '') + '"><span class="cond-join">' + (i ? (g.match === 'any' ? 'or' : 'and') : 'if') + '</span>' +
+            '<select data-cond="' + owner + '" data-i="' + i + '" data-part="field">' + (bad ? '<option value="' + esc(c.field) + '" selected>⚠ ' + esc(fname(c.field)) + ' (must come earlier)</option>' : '') + avail.map((a) => '<option value="' + esc(a.key) + '"' + (a.key === c.field ? ' selected' : '') + '>' + esc(a.label || 'Untitled') + '</option>').join('') + '</select>' +
+            '<select data-cond="' + owner + '" data-i="' + i + '" data-part="op">' + ops.map((o) => '<option value="' + o + '"' + (o === c.op ? ' selected' : '') + '>' + esc(OP_LABELS[o]) + '</option>').join('') + '</select>' +
+            value + '<button type="button" class="iconbtn sm" data-cond-del="' + owner + '" data-i="' + i + '" aria-label="Remove condition">✕</button></div>'
           );
         })
         .join('');
       return (
         '<div class="conds">' + (g.when.length ? rows : '<div class="muted small">' + esc(emptyText) + '</div>') +
-        '<div class="row" style="margin-top:4px">' + (fieldsAvail.length ? '<button type="button" class="btn sm" data-act="cond-add" data-path="' + path + '">+ Condition</button>' : '<span class="muted small">Add questions above to use conditions.</span>') +
-        (g.when.length > 1 ? '<select data-bind="' + path + '.match" data-rerender style="width:auto"><option value="all"' + (g.match !== 'any' ? ' selected' : '') + '>all must match</option><option value="any"' + (g.match === 'any' ? ' selected' : '') + '>any can match</option></select>' : '') +
+        '<div class="row">' + (avail.length ? '<button type="button" class="btn sm" data-cond-add="' + owner + '">+ Condition</button>' : '<span class="muted small">Conditions can use questions that come earlier in the form.</span>') +
+        (g.when.length > 1 ? '<select data-cond="' + owner + '" data-part="match" style="width:auto"><option value="all"' + (g.match !== 'any' ? ' selected' : '') + '>all of these</option><option value="any"' + (g.match === 'any' ? ' selected' : '') + '>any of these</option></select>' : '') +
         '</div></div>'
       );
     }
+    const groupFor = (owner) => {
+      const [kind, i] = owner.split(':');
+      return kind === 'f' ? D.fields[i].showIf : kind === 'r' ? D.rules[i].condition : D.tasks[i].condition;
+    };
+    const availFor = (owner) => {
+      const [kind, i] = owner.split(':');
+      return kind === 'f' ? earlierInputs(Number(i)) : inputs();
+    };
 
-    function fieldHtml(f, i) {
-      const p = 'fields.' + i;
-      const earlier = inputFields(i);
+    // ----- questions tab: outline -----
+    function outlineHtml() {
+      const depth = [];
+      let inSection = false;
+      const rows = [];
+      const ins = (at) =>
+        '<div class="ins" data-ins="' + at + '"><button type="button" class="ins-btn" data-ins-menu="' + at + '" title="Insert here">+</button></div>';
+      rows.push(ins(0));
+      D.fields.forEach((f, i) => {
+        if (f.type === 'heading') inSection = true;
+        const p = parentIdx(f);
+        depth[i] = f.type === 'heading' ? (p >= 0 ? depth[p] + 1 : 0) : p >= 0 ? depth[p] + 1 : inSection ? 1 : 0;
+        const ft = FIELD_TYPES[f.type] || FIELD_TYPES.text;
+        const cond = f.showIf.when.length ? '<div class="ol-cond' + (problems(i) ? ' bad' : '') + '">↳ ' + esc(problems(i) ? 'Fix: depends on a later question' : 'if ' + condText(f.showIf)) + '</div>' : '';
+        const deps = isInput(f) ? dependents(f.key).length : 0;
+        rows.push(
+          '<div class="ol-item' + (f.type === 'heading' ? ' ol-section' : '') + (i === sel ? ' sel' : '') + (f.showIf.when.length ? ' branch' : '') + '" draggable="true" data-ol="' + i + '" style="--d:' + depth[i] + '">' +
+            '<span class="ol-grip" title="Drag to move">⋮⋮</span><span class="ol-icon" title="' + esc(ft.label) + '">' + ft.icon + '</span>' +
+            '<div class="ol-main"><div class="ol-label">' + esc(f.label || (f.type === 'paragraph' ? 'Info text' : 'Untitled question')) + (f.required ? ' <span class="req">*</span>' : '') + '</div>' + cond + '</div>' +
+            (deps ? '<span class="ol-deps" title="' + deps + ' thing(s) depend on this answer">⑂ ' + deps + '</span>' : '') +
+            '</div>',
+        );
+        rows.push(ins(i + 1));
+      });
+      return rows.join('');
+    }
+
+    // ----- questions tab: inspector -----
+    function inspectorHtml() {
+      if (sel < 0 || !D.fields[sel]) return '<div class="empty">Select a question on the left, or use <strong>+</strong> to add one.</div>';
+      const f = D.fields[sel];
+      const i = sel;
+      const choice = CHOICE.indexOf(f.type) >= 0;
+      const typeOpts = Object.keys(FIELD_TYPES)
+        .reduce((groups, k) => {
+          const g = FIELD_TYPES[k].group;
+          (groups[g] = groups[g] || []).push(k);
+          return groups;
+        }, {});
+      const typeSelect =
+        '<select data-f="type">' + Object.keys(typeOpts).map((g) => '<optgroup label="' + g + '">' + typeOpts[g].map((k) => '<option value="' + k + '"' + (k === f.type ? ' selected' : '') + '>' + FIELD_TYPES[k].icon + '  ' + FIELD_TYPES[k].label + '</option>').join('') + '</optgroup>').join('') + '</select>';
+      const deps = isInput(f) ? dependents(f.key) : [];
+      let h =
+        '<div class="insp-head"><div class="muted small">' + (f.type === 'heading' ? 'Section' : f.type === 'paragraph' ? 'Info text' : 'Question ' + (earlierInputs(i).length + 1)) + '</div><div class="row">' +
+        '<button type="button" class="btn sm" data-q-act="up"' + (i === 0 ? ' disabled' : '') + ' title="Move up">↑</button><button type="button" class="btn sm" data-q-act="down"' + (i === D.fields.length - 1 ? ' disabled' : '') + ' title="Move down">↓</button>' +
+        '<button type="button" class="btn sm" data-q-act="dup">Duplicate</button><button type="button" class="btn sm danger" data-q-act="del">Delete</button></div></div>' +
+        '<div class="grid2"><label class="field">' + (f.type === 'heading' ? 'Section title' : f.type === 'paragraph' ? 'Title (optional)' : 'Question') + '<input data-f="label" value="' + esc(f.label) + '"></label><label class="field">Type' + typeSelect + '</label></div>' +
+        '<label class="field">' + (f.type === 'paragraph' ? 'Text' : f.type === 'heading' ? 'Description (optional)' : 'Help text (optional)') + '<textarea data-f="help" rows="' + (f.type === 'paragraph' ? 4 : 2) + '">' + esc(f.help || '') + '</textarea></label>';
+      if (isInput(f)) {
+        h += '<div class="row insp-toggles"><label class="check"><input type="checkbox" data-f="required"' + (f.required ? ' checked' : '') + '> Required</label>' +
+          '<label class="check"><input type="checkbox" data-f="half"' + (f.width === 'half' ? ' checked' : '') + '> Half width (sits beside the next half-width question)</label></div>';
+        if (choice) {
+          h += '<div class="field"><label>Options</label><div class="opt-list">' +
+            f.options.map((o, k) => '<div class="opt-row" draggable="true" data-opt="' + k + '"><span class="ol-grip">⋮⋮</span><input data-opt-input="' + k + '" data-old="' + esc(o) + '" value="' + esc(o) + '"><button type="button" class="iconbtn sm" data-opt-del="' + k + '" aria-label="Remove option">✕</button></div>').join('') +
+            '</div><div class="row"><button type="button" class="btn sm" data-opt-add>+ Option</button><button type="button" class="btn sm" data-opt-bulk>Paste a list…</button>' +
+            '<label class="check"><input type="checkbox" data-f="allowOther"' + (f.allowOther ? ' checked' : '') + '> Add “Other: ___”</label></div></div>';
+        }
+        const text = ['text', 'textarea', 'email', 'phone', 'url', 'number'].indexOf(f.type) >= 0 || f.type === 'select';
+        h += '<div class="grid2">' + (text ? '<label class="field">Placeholder<input data-f="placeholder" value="' + esc(f.placeholder || '') + '" placeholder="' + (f.type === 'select' ? '— choose —' : 'e.g. an example answer') + '"></label>' : '');
+        // default answer
+        let defInput;
+        if (choice || f.type === 'yesno') defInput = f.type === 'multiselect' ? '<input data-f="default" value="' + esc(Array.isArray(f.default) ? f.default.join(', ') : f.default || '') + '" placeholder="options, comma separated">' : '<select data-f="default">' + opts(choicesOf(f).map((o) => ({ value: o, label: o })), f.default || '', '— none —') + '</select>';
+        else if (f.type === 'checkbox') defInput = '<select data-f="default">' + opts([{ value: 'true', label: 'Ticked' }], f.default || '', 'Not ticked') + '</select>';
+        else if (f.type === 'date') defInput = '<select data-f="default">' + opts([{ value: 'today', label: 'Today' }], f.default || '', '— none —') + '</select>';
+        else defInput = '<input data-f="default" value="' + esc(f.default || '') + '">';
+        h += '<label class="field">Default answer' + defInput + '</label></div>';
+        if (f.type === 'number' || f.type === 'date')
+          h += '<div class="grid2"><label class="field">' + (f.type === 'date' ? 'Earliest date' : 'Minimum') + '<input data-f="min" value="' + esc(f.min || '') + '" placeholder="' + (f.type === 'date' ? 'yyyy-mm-dd or “today”' : 'none') + '"></label><label class="field">' + (f.type === 'date' ? 'Latest date' : 'Maximum') + '<input data-f="max" value="' + esc(f.max || '') + '" placeholder="' + (f.type === 'date' ? 'yyyy-mm-dd or “today”' : 'none') + '"></label></div>';
+        if (f.type === 'text' || f.type === 'textarea') h += '<label class="field" style="max-width:220px">Character limit<input data-f="maxLength" value="' + esc(f.maxLength || '') + '" inputmode="numeric" placeholder="none"></label>';
+        h += '<div class="field"><label>Answer code</label><div class="row"><span class="kw">{' + esc(f.key) + '}</span><button type="button" class="btn sm" data-q-act="rekey">Rename</button><span class="hint">Use it in the ticket subject and task names.</span></div></div>';
+      }
+      h += '<div class="insp-sec"><strong>Show this ' + (f.type === 'heading' ? 'section and everything in it' : f.type === 'paragraph' ? 'text' : 'question') + '</strong>' + condEditor('f:' + i, f.showIf, earlierInputs(i), 'Always shown' + (f.type !== 'heading' && D.fields.slice(0, i).some((x) => x.type === 'heading') ? ' (when its section is shown).' : '.')) + '</div>';
+      if (deps.length)
+        h += '<div class="insp-sec"><strong>Depends on this answer</strong><ul class="dep-list">' + deps.map((d) => '<li><span class="muted small">' + d.kind + '</span> ' + (d.kind === 'Question' || d.kind === 'Section' ? '<a href="#" data-jump="' + d.i + '">' + esc(d.label) + '</a>' : '<a href="#" data-jump-tab="' + (d.kind === 'Rule' ? 'rules' : 'tasks') + '">' + esc(d.label) + '</a>') + '</li>').join('') + '</ul></div>';
+      return h;
+    }
+
+    // ----- logic map -----
+    function mapHtml() {
+      const kids = {};
+      const add = (p, node) => (kids[p] = kids[p] || []).push(node);
+      let section = 'root';
+      D.fields.forEach((f, i) => {
+        const p = parentIdx(f);
+        if (f.type === 'heading') {
+          add(p >= 0 ? 'q' + p : 'root', { kind: 'section', i, f });
+          section = 's' + i;
+          return;
+        }
+        add(p >= 0 ? 'q' + p : section, { kind: f.type === 'paragraph' ? 'info' : 'q', i, f });
+      });
+      const hang = (g) => {
+        const js = (g.when || []).map((c) => idxOf(c.field)).filter((j) => j >= 0);
+        return js.length ? 'q' + Math.max(...js) : 'always';
+      };
+      D.rules.forEach((x, i) => add(hang(x.condition), { kind: 'rule', i, x }));
+      D.tasks.forEach((x, i) => add(hang(x.condition), { kind: 'task', i, x }));
+      const ruleSummary = (x) => [x.setPriority ? 'priority ' + label(x.setPriority) : '', x.setTeamId ? 'team ' + ((B.teams.find((t) => t.id === x.setTeamId) || {}).name || '') : '', x.setAssignee ? 'assign ' + ((B.agents.find((a) => a.email === x.setAssignee) || {}).name || x.setAssignee) : '', x.addTags ? 'tags ' + x.addTags : '', x.addWatchers ? 'CC ' + x.addWatchers : ''].filter(Boolean).join(' · ');
+      const node = (n) => {
+        let body;
+        if (n.kind === 'section') body = '<a href="#" class="mn mn-section" data-jump="' + n.i + '">§ ' + esc(n.f.label) + '</a>';
+        else if (n.kind === 'q' || n.kind === 'info') body = '<a href="#" class="mn mn-q" data-jump="' + n.i + '"><span class="ol-icon">' + (FIELD_TYPES[n.f.type] || FIELD_TYPES.text).icon + '</span> ' + esc(n.f.label || 'Untitled') + '</a>';
+        else if (n.kind === 'rule') body = '<a href="#" class="mn mn-rule" data-jump-tab="rules">⚙ Rule: ' + esc(n.x.name) + (ruleSummary(n.x) ? ' <span class="muted">→ ' + esc(ruleSummary(n.x)) + '</span>' : '') + '</a>';
+        else body = '<a href="#" class="mn mn-task" data-jump-tab="tasks">☑ Task: ' + esc(n.x.title || 'Untitled') + '</a>';
+        const g = n.kind === 'rule' ? n.x.condition : n.kind === 'task' ? n.x.condition : n.f.showIf;
+        const edge = g.when.length ? '<span class="mn-edge">' + esc(condText(g)) + '</span>' : '';
+        const key = n.kind === 'q' ? 'q' + n.i : n.kind === 'section' ? 's' + n.i : null;
+        const children = key && kids[key] ? '<ul>' + kids[key].map(node).join('') + '</ul>' : '';
+        return '<li>' + edge + body + children + '</li>';
+      };
       return (
-        '<div class="card builder-item"><div class="builder-head"><span class="muted small">' + (f.type === 'heading' ? 'Section' : 'Question ' + (inputFields(i).length + 1)) + (f.type !== 'heading' ? ' · <span class="kw">{' + esc(f.key) + '}</span>' : '') + '</span><div class="row">' +
-        '<button type="button" class="btn sm" data-act="up" data-list="fields" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-act="down" data-list="fields" data-i="' + i + '"' + (i === D.fields.length - 1 ? ' disabled' : '') + '>↓</button><button type="button" class="btn sm danger" data-act="del" data-list="fields" data-i="' + i + '">Delete</button></div></div>' +
-        '<div class="grid2"><label class="field">' + (f.type === 'heading' ? 'Heading' : 'Question') + '<input data-bind="' + p + '.label" value="' + val(p + '.label') + '"></label>' +
-        '<label class="field">Type<select data-bind="' + p + '.type" data-rerender>' + Object.keys(FIELD_TYPE_LABELS).map((k) => '<option value="' + k + '"' + (k === f.type ? ' selected' : '') + '>' + FIELD_TYPE_LABELS[k] + '</option>').join('') + '</select></label></div>' +
-        (f.type === 'select' || f.type === 'multiselect' ? '<label class="field">Options (one per line)<textarea rows="4" data-bind="' + p + '.options" data-rerender-on-blur>' + val(p + '.options') + '</textarea></label>' : '') +
-        '<div class="grid2"><label class="field">Help text (optional)<input data-bind="' + p + '.help" value="' + val(p + '.help') + '"></label>' +
-        (f.type !== 'heading' ? '<label class="check" style="align-self:end"><input type="checkbox" data-bind="' + p + '.required"' + (f.required ? ' checked' : '') + '> Required</label>' : '<span></span>') + '</div>' +
-        '<div class="small" style="margin-top:6px"><strong>Show this ' + (f.type === 'heading' ? 'section' : 'question') + '</strong></div>' + condHtml(p + '.showIf', earlier, 'Always shown.') +
-        '</div>'
+        '<div class="card"><div class="hint" style="margin-bottom:10px">Each item hangs under the answer it depends on; the label on the line is the condition. Click anything to edit it.</div>' +
+        '<ul class="tree">' + (kids.root || []).map(node).join('') + '</ul>' +
+        (kids.always ? '<div class="small" style="margin:14px 0 4px"><strong>Always (no conditions)</strong></div><ul class="tree">' + kids.always.map(node).join('') + '</ul>' : '') + '</div>'
       );
     }
 
+    // ----- rules & tasks -----
     function ruleHtml(x, i) {
-      const p = 'rules.' + i;
       return (
-        '<div class="card builder-item"><div class="builder-head"><input data-bind="' + p + '.name" value="' + val(p + '.name') + '" placeholder="Rule name" style="max-width:320px"><div class="row">' +
-        '<button type="button" class="btn sm" data-act="up" data-list="rules" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-act="down" data-list="rules" data-i="' + i + '"' + (i === D.rules.length - 1 ? ' disabled' : '') + '>↓</button><button type="button" class="btn sm danger" data-act="del" data-list="rules" data-i="' + i + '">Delete</button></div></div>' +
-        condHtml(p + '.condition', inputFields(), 'Always applies.') +
-        '<div class="small" style="margin:8px 0 4px"><strong>Then</strong></div><div class="grid2">' +
-        '<label class="field">Set priority<select data-bind="' + p + '.setPriority">' + opts(B.priorities.map((v) => ({ value: v, label: label(v) })), x.setPriority, '— don’t change —') + '</select></label>' +
-        '<label class="field">Send to team<select data-bind="' + p + '.setTeamId">' + opts(B.teams.map((v) => ({ value: v.id, label: v.name })), x.setTeamId, '— don’t change —') + '</select></label>' +
-        '<label class="field">Assign to<select data-bind="' + p + '.setAssignee">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), x.setAssignee, '— don’t change —') + '</select></label>' +
-        '<label class="field">Add tags<input data-bind="' + p + '.addTags" value="' + val(p + '.addTags') + '" placeholder="comma separated"></label></div>' +
-        '<label class="field">Also CC<input data-bind="' + p + '.addWatchers" value="' + val(p + '.addWatchers') + '" placeholder="emails, comma separated (e.g. HR)"></label></div>'
+        '<div class="card builder-item"><div class="builder-head"><span class="muted small">Rule ' + (i + 1) + '</span><div class="row">' +
+        '<button type="button" class="btn sm" data-l-act="up" data-list="rules" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-l-act="down" data-list="rules" data-i="' + i + '"' + (i === D.rules.length - 1 ? ' disabled' : '') + '>↓</button>' +
+        '<button type="button" class="btn sm" data-l-act="dup" data-list="rules" data-i="' + i + '">Duplicate</button><button type="button" class="btn sm danger" data-l-act="del" data-list="rules" data-i="' + i + '">Delete</button></div></div>' +
+        '<label class="field">Name<input data-l="rules.' + i + '.name" value="' + esc(x.name) + '"></label>' +
+        condEditor('r:' + i, x.condition, inputs(), 'Always applies.') +
+        '<div class="small" style="margin:10px 0 4px"><strong>Then</strong></div><div class="grid2">' +
+        '<label class="field">Set priority<select data-l="rules.' + i + '.setPriority">' + opts(B.priorities.map((v) => ({ value: v, label: label(v) })), x.setPriority, '— no change —') + '</select></label>' +
+        '<label class="field">Send to team<select data-l="rules.' + i + '.setTeamId">' + opts(B.teams.map((v) => ({ value: v.id, label: v.name })), x.setTeamId, '— no change —') + '</select></label>' +
+        '<label class="field">Assign to<select data-l="rules.' + i + '.setAssignee">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), x.setAssignee, '— no change —') + '</select></label>' +
+        '<label class="field">Add tags<input data-l="rules.' + i + '.addTags" value="' + esc(x.addTags) + '" placeholder="comma separated"></label></div>' +
+        '<label class="field">Also CC<input data-l="rules.' + i + '.addWatchers" value="' + esc(x.addWatchers) + '" placeholder="emails, comma separated (e.g. HR)"></label></div>' +
+        '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="rules" data-i="' + (i + 1) + '" title="Insert a rule here">+</button></div>'
       );
     }
-
     function taskHtml(x, i) {
-      const p = 'tasks.' + i;
       return (
-        '<div class="card builder-item"><div class="builder-head"><input data-bind="' + p + '.title" value="' + val(p + '.title') + '" placeholder="Task, e.g. Create Google account for {first_name}" style="flex:1"><div class="row">' +
-        '<button type="button" class="btn sm" data-act="up" data-list="tasks" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-act="down" data-list="tasks" data-i="' + i + '"' + (i === D.tasks.length - 1 ? ' disabled' : '') + '>↓</button><button type="button" class="btn sm danger" data-act="del" data-list="tasks" data-i="' + i + '">Delete</button></div></div>' +
-        '<div class="grid2"><label class="field">Assigned to<select data-bind="' + p + '.assigneeEmail">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), x.assigneeEmail, '— nobody —') + '</select></label><span></span></div>' +
-        condHtml(p + '.condition', inputFields(), 'Always added.') + '</div>'
+        '<div class="card builder-item"><div class="builder-head"><span class="muted small">Task ' + (i + 1) + '</span><div class="row">' +
+        '<button type="button" class="btn sm" data-l-act="up" data-list="tasks" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button><button type="button" class="btn sm" data-l-act="down" data-list="tasks" data-i="' + i + '"' + (i === D.tasks.length - 1 ? ' disabled' : '') + '>↓</button>' +
+        '<button type="button" class="btn sm" data-l-act="dup" data-list="tasks" data-i="' + i + '">Duplicate</button><button type="button" class="btn sm danger" data-l-act="del" data-list="tasks" data-i="' + i + '">Delete</button></div></div>' +
+        '<div class="grid2" style="grid-template-columns:2fr 1fr"><label class="field">Task<input data-l="tasks.' + i + '.title" value="' + esc(x.title) + '" placeholder="e.g. Create Google account for {first_name}"></label>' +
+        '<label class="field">Assigned to<select data-l="tasks.' + i + '.assigneeEmail">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), x.assigneeEmail, '— nobody —') + '</select></label></div>' +
+        condEditor('t:' + i, x.condition, inputs(), 'Always added.') + '</div>' +
+        '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="tasks" data-i="' + (i + 1) + '" title="Insert a task here">+</button></div>'
       );
     }
 
+    // ----- settings -----
+    function settingsHtml() {
+      const codes = inputs().map((f) => '<button type="button" class="kw kw-btn" data-code="{' + esc(f.key) + '}">{' + esc(f.key) + '}</button>').join(' ');
+      return (
+        '<div class="card stack"><h2>Basics</h2><div class="grid2" style="grid-template-columns:90px 1fr"><label class="field">Icon<input data-s="icon" value="' + esc(D.icon) + '" maxlength="4" style="text-align:center;font-size:20px"></label><label class="field">Name<input data-s="name" value="' + esc(D.name) + '" placeholder="Access request"></label></div>' +
+        '<label class="field">Description (shown when choosing a request)<input data-s="description" value="' + esc(D.description) + '"></label>' +
+        '<label class="field">Who can use it<input data-s="audience" value="' + esc(D.audience) + '" placeholder="Everyone signed in — or list emails / @beth-tikvah.org, comma separated"></label><div class="hint">Agents and admins can always use every request type.</div>' +
+        '<label class="check"><input type="checkbox" data-s="enabled"' + (D.enabled ? ' checked' : '') + '> Available in the portal</label></div>' +
+        '<div class="card stack"><h2>The ticket</h2>' +
+        '<label class="field">Subject<input data-s="subjectTemplate" id="rt-subject" value="' + esc(D.subjectTemplate) + '" placeholder="e.g. Access request: {first_name} {last_name}"></label><div class="hint">Click a code to add it: ' + (codes || '—') + '</div>' +
+        '<div class="grid2"><label class="field">Priority<select data-s="priority">' + opts(B.priorities.map((v) => ({ value: v, label: label(v) })), D.priority) + '</select></label>' +
+        '<label class="field">Category<select data-s="categoryId">' + opts(B.categories.map((v) => ({ value: v.id, label: v.name })), D.categoryId, '— none —') + '</select></label>' +
+        '<label class="field">Team<select data-s="teamId">' + opts(B.teams.map((v) => ({ value: v.id, label: v.name })), D.teamId, 'Default team') + '</select></label>' +
+        '<label class="field">Assignee<select data-s="assigneeEmail">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), D.assigneeEmail, 'Next agent on the team') + '</select></label></div>' +
+        '<label class="field">Tags<input data-s="tags" value="' + esc(D.tags) + '" placeholder="comma separated"></label>' +
+        '<label class="field">Always CC<input data-s="watchers" value="' + esc(D.watchers) + '" placeholder="emails, comma separated"></label>' +
+        '<label class="check"><input type="checkbox" data-s="autoResolve"' + (D.autoResolve ? ' checked' : '') + '> Resolve the ticket automatically when every task is done</label></div>'
+      );
+    }
+
+    // ----- test run -----
+    const fill = (tpl, answers) =>
+      String(tpl || '').replace(/\{([a-z0-9_]+)\}/g, (m, k) => {
+        const f = byKey(k);
+        if (!f) return m;
+        const v = answers[k];
+        return Logic.isEmpty(v) ? '' : Array.isArray(v) ? v.join(', ') : v === true ? 'Yes' : String(v);
+      });
+    function testHtml() {
+      return (
+        '<div class="test-layout"><div class="card"><div class="row" style="justify-content:space-between;margin-bottom:10px"><strong>Fill it in as a requester would</strong><button type="button" class="btn sm" id="t-reset">Clear</button></div>' +
+        '<form id="t-form" class="form-grid" novalidate>' + D.fields.map((f) => formFieldHtml(Object.assign({}, f, { options: f.options }), 't')).join('') + '</form></div>' +
+        '<div class="card test-out" id="t-out"></div></div>'
+      );
+    }
+    function runTest() {
+      const form = $('#t-form');
+      if (!form) return;
+      const fields = D.fields.map((f) => Object.assign({}, f));
+      const answers = applyVisibility(form, fields);
+      const today = todayIso();
+      let priority = D.priority || 'NORMAL';
+      let team = D.teamId;
+      let assignee = D.assigneeEmail;
+      const tags = String(D.tags || '').split(',').map((x) => x.trim()).filter(Boolean);
+      const cc = String(D.watchers || '').split(',').map((x) => x.trim()).filter(Boolean);
+      const fired = [];
+      for (const x of D.rules) {
+        if (!Logic.passes(x.condition, answers, today)) continue;
+        fired.push(x.name);
+        if (x.setPriority) priority = x.setPriority;
+        if (x.setTeamId) team = x.setTeamId;
+        if (x.setAssignee) assignee = x.setAssignee;
+        String(x.addTags || '').split(',').map((t) => t.trim()).filter(Boolean).forEach((t) => tags.indexOf(t) < 0 && tags.push(t));
+        String(x.addWatchers || '').split(',').map((t) => t.trim()).filter(Boolean).forEach((t) => cc.push(t));
+      }
+      const tasks = D.tasks.filter((x) => x.title && Logic.passes(x.condition, answers, today)).map((x) => fill(x.title, answers));
+      const hidden = D.fields.filter((f) => isInput(f) && !(f.key in answers)).length;
+      const missing = D.fields.filter((f) => f.required && f.key in answers && Logic.isEmpty(answers[f.key])).map((f) => f.label);
+      let subject = fill(D.subjectTemplate, answers).replace(/\s+/g, ' ').trim();
+      if (!subject) {
+        const ft = D.fields.find((f) => (f.type === 'text' || f.type === 'email') && answers[f.key]);
+        subject = (D.name || 'Request') + (ft ? ': ' + answers[ft.key] : '');
+      }
+      $('#t-out').innerHTML =
+        '<strong>What this would create</strong><dl class="answers" style="margin-top:8px">' +
+        '<dt>Subject</dt><dd>' + esc(subject) + '</dd><dt>Priority</dt><dd>' + esc(label(priority)) + '</dd>' +
+        '<dt>Team</dt><dd>' + esc(team ? (B.teams.find((t) => t.id === team) || {}).name || '' : 'Default team') + '</dd>' +
+        '<dt>Assignee</dt><dd>' + esc(assignee ? (B.agents.find((a) => a.email === assignee) || {}).name || assignee : 'Next agent on the team') + '</dd>' +
+        '<dt>Tags</dt><dd>' + (esc(tags.join(', ')) || '—') + '</dd><dt>CC</dt><dd>' + (esc(cc.join(', ')) || '—') + '</dd>' +
+        '<dt>Rules</dt><dd>' + (fired.length ? esc(fired.join(', ')) : '<span class="muted">none matched</span>') + '</dd></dl>' +
+        '<div class="small" style="margin-top:10px"><strong>Tasks (' + tasks.length + ')</strong></div><ul class="tasks">' + (tasks.map((t) => '<li><span class="task-check"><input type="checkbox" disabled><span>' + esc(t) + '</span></span></li>').join('') || '<li class="muted small">No tasks</li>') + '</ul>' +
+        '<div class="hint" style="margin-top:8px">' + hidden + ' question' + (hidden === 1 ? '' : 's') + ' hidden by conditions.' + (missing.length ? ' <span class="overdue">Still required: ' + esc(missing.join(', ')) + '</span>' : '') + '</div>';
+    }
+
+    // ----- draw -----
     function draw() {
-      const keys = inputFields().map((f) => '{' + f.key + '}').join(' ');
+      const tabs = [['questions', 'Questions'], ['map', 'Logic map'], ['rules', 'Rules (' + D.rules.length + ')'], ['tasks', 'Tasks (' + D.tasks.length + ')'], ['settings', 'Ticket & access'], ['test', '▶ Test']];
+      let body = '';
+      if (tab === 'questions') body = '<div class="builder"><div class="card outline" id="rt-outline">' + outlineHtml() + '</div><div class="card inspector" id="rt-insp">' + inspectorHtml() + '</div></div>';
+      if (tab === 'map') body = mapHtml();
+      if (tab === 'rules') body = '<div class="hint" style="margin-bottom:8px">Checked in order after the form is sent; later rules win.</div>' + (D.rules.length ? '' : '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="rules" data-i="0">+</button></div>') + D.rules.map(ruleHtml).join('') + '<div><button type="button" class="btn" data-l-act="insert" data-list="rules" data-i="' + D.rules.length + '">+ Add rule</button></div>';
+      if (tab === 'tasks') body = '<div class="hint" style="margin-bottom:8px">Become a checklist on the ticket, in this order. Agents can add more on the ticket.</div>' + (D.tasks.length ? '' : '<div class="ins ins-list"><button type="button" class="ins-btn" data-l-act="insert" data-list="tasks" data-i="0">+</button></div>') + D.tasks.map(taskHtml).join('') + '<div><button type="button" class="btn" data-l-act="insert" data-list="tasks" data-i="' + D.tasks.length + '">+ Add task</button></div>';
+      if (tab === 'settings') body = '<div class="stack" style="max-width:860px">' + settingsHtml() + '</div>';
+      if (tab === 'test') body = testHtml();
       main.innerHTML =
         '<div class="muted small">' + link('admin-request-types', {}, '← Request types') + '</div>' +
-        '<div class="topline"><h1>' + (found ? 'Edit request type' : 'New request type') + '</h1><div class="row">' + (found ? '<button class="btn danger" id="rt-del">Delete</button>' : '') + '<button class="btn primary" id="rt-save">Save</button></div></div>' +
-        '<div class="stack" id="rt" style="max-width:860px">' +
-        '<div class="card stack"><h2>Basics</h2><div class="grid2" style="grid-template-columns:90px 1fr"><label class="field">Icon<input data-bind="icon" value="' + val('icon') + '" maxlength="4" style="text-align:center;font-size:20px"></label><label class="field">Name<input data-bind="name" value="' + val('name') + '" placeholder="Access request"></label></div>' +
-        '<label class="field">Description (shown when choosing a request)<input data-bind="description" value="' + val('description') + '"></label>' +
-        '<label class="field">Who can use it<input data-bind="audience" value="' + val('audience') + '" placeholder="Everyone signed in — or list emails / @beth-tikvah.org, comma separated"></label><div class="hint">Agents and admins can always use every request type.</div>' +
-        '<label class="check"><input type="checkbox" data-bind="enabled"' + (D.enabled ? ' checked' : '') + '> Available in the portal</label></div>' +
-        '<div class="card stack"><h2>Questions</h2><div class="hint">Each question can be shown only when earlier answers match. Answers can be used in the subject and task names with the codes shown, e.g. <span class="kw">{first_name}</span>.</div></div>' +
-        D.fields.map(fieldHtml).join('') +
-        '<div class="row"><button type="button" class="btn" data-act="add-field">+ Add question</button><button type="button" class="btn" data-act="add-heading">+ Add section heading</button></div>' +
-        '<div class="card stack"><h2>The ticket</h2>' +
-        '<label class="field">Subject<input data-bind="subjectTemplate" value="' + val('subjectTemplate') + '" placeholder="e.g. Access request: {first_name} {last_name}"></label><div class="hint">Codes you can use: ' + (esc(keys) || '—') + '. Blank = the request type’s name and the first answer.</div>' +
-        '<div class="grid2"><label class="field">Priority<select data-bind="priority">' + opts(B.priorities.map((v) => ({ value: v, label: label(v) })), D.priority) + '</select></label>' +
-        '<label class="field">Category<select data-bind="categoryId">' + opts(B.categories.map((v) => ({ value: v.id, label: v.name })), D.categoryId, '— none —') + '</select></label>' +
-        '<label class="field">Team<select data-bind="teamId">' + opts(B.teams.map((v) => ({ value: v.id, label: v.name })), D.teamId, 'Use assignment rules') + '</select></label>' +
-        '<label class="field">Assignee<select data-bind="assigneeEmail">' + opts(B.agents.map((v) => ({ value: v.email, label: v.name })), D.assigneeEmail, 'Use assignment rules') + '</select></label></div>' +
-        '<label class="field">Tags<input data-bind="tags" value="' + val('tags') + '" placeholder="comma separated"></label>' +
-        '<label class="field">Always CC<input data-bind="watchers" value="' + val('watchers') + '" placeholder="emails, comma separated"></label>' +
-        '<label class="check"><input type="checkbox" data-bind="autoResolve"' + (D.autoResolve ? ' checked' : '') + '> Resolve the ticket automatically when every task is done</label></div>' +
-        '<div class="card stack"><h2>Logic rules</h2><div class="hint">Checked in order after the form is sent; later rules win. Use them to raise priority, route to a team or person, tag, or CC someone based on the answers.</div></div>' +
-        D.rules.map(ruleHtml).join('') +
-        '<div><button type="button" class="btn" data-act="add-rule">+ Add rule</button></div>' +
-        '<div class="card stack"><h2>Tasks for agents</h2><div class="hint">Become a checklist on the ticket. Each can depend on the answers. Agents can also add their own.</div></div>' +
-        D.tasks.map(taskHtml).join('') +
-        '<div><button type="button" class="btn" data-act="add-task">+ Add task</button></div>' +
-        '<div class="row"><button class="btn primary" id="rt-save2">Save</button></div></div>';
+        '<div class="topline"><h1>' + esc(D.icon || '📋') + ' ' + esc(D.name || 'New request type') + '</h1><div class="row"><span class="muted small" id="rt-dirty"' + (dirty ? '' : ' hidden') + '>Unsaved changes</span>' +
+        (found ? '<button class="btn danger" id="rt-del">Delete</button>' + link('new', { type: found.id }, 'Open form', 'btn') : '') + '<button class="btn primary" id="rt-save">Save</button></div></div>' +
+        '<div class="tabs page-tabs">' + tabs.map(([k, t]) => '<button type="button" data-tab="' + k + '" class="' + (k === tab ? 'active' : '') + '">' + t + '</button>').join('') + '</div>' +
+        '<div id="rt">' + body + '</div>';
       wire();
+      if (tab === 'test') runTest();
+    }
+    const redraw = () => keepScroll(draw);
+    const redrawInspector = () => {
+      const el = $('#rt-insp');
+      if (el) el.innerHTML = inspectorHtml();
+    };
+    const redrawOutline = () => {
+      const el = $('#rt-outline');
+      if (!el) return;
+      const y = el.scrollTop;
+      el.innerHTML = outlineHtml();
+      el.scrollTop = y;
+    };
+
+    // insert menu for the outline
+    function insertMenu(at, anchor) {
+      $$('.ins-menu').forEach((m) => m.remove());
+      const m = document.createElement('div');
+      m.className = 'ins-menu card';
+      m.innerHTML =
+        ['text', 'textarea', 'radio', 'multiselect', 'select', 'yesno', 'date', 'number', 'email', 'phone'].map((k) => '<button type="button" data-new="' + k + '"><span class="ol-icon">' + FIELD_TYPES[k].icon + '</span> ' + FIELD_TYPES[k].label + '</button>').join('') +
+        '<hr><button type="button" data-new="heading"><span class="ol-icon">§</span> Section</button><button type="button" data-new="paragraph"><span class="ol-icon">ℹ</span> Info text</button><button type="button" data-new="more"><span class="ol-icon">…</span> Other type (choose after)</button>';
+      anchor.parentNode.appendChild(m);
+      m.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-new]');
+        if (!b) return;
+        const f = newField(b.dataset.new === 'more' ? 'text' : b.dataset.new);
+        // a question added right after a branched question usually belongs to the same branch
+        D.fields.splice(at, 0, f);
+        sel = at;
+        mark();
+        m.remove();
+        redraw();
+        const inp = $('#rt-insp [data-f="label"]');
+        if (inp) inp.focus();
+      });
+      setTimeout(() => document.addEventListener('click', function close(e) {
+        if (!m.contains(e.target)) {
+          m.remove();
+          document.removeEventListener('click', close);
+        }
+      }), 0);
     }
 
-    // Keep keys of brand-new questions in step with their label, and update conditions that use them.
-    function rekey(f) {
-      if (!f._new || f.type === 'heading') return false;
-      const taken = D.fields.filter((x) => x !== f && x.type !== 'heading').map((x) => x.key);
-      const next = slugKey(f.label, taken);
-      if (next === f.key) return false;
-      const old = f.key;
-      f.key = next;
-      const fix = (g) => g && g.when.forEach((c) => c.field === old && (c.field = next));
-      D.fields.forEach((x) => fix(x.showIf));
-      D.rules.forEach((x) => fix(x.condition));
-      D.tasks.forEach((x) => fix(x.condition));
+    function moveBlock(from, to) {
+      // a section moves with its questions
+      let end = from + 1;
+      if (D.fields[from].type === 'heading') while (end < D.fields.length && D.fields[end].type !== 'heading') end++;
+      if (to > from && to < end) return false;
+      const before = D.fields.slice();
+      const block = D.fields.splice(from, end - from);
+      const at = to > from ? to - block.length : to;
+      D.fields.splice(at, 0, ...block);
+      const problem = orderProblem();
+      if (problem) {
+        D.fields = before;
+        toast('Can’t move it there: ' + problem, true);
+        return false;
+      }
+      sel = at;
+      mark();
       return true;
     }
 
     function wire() {
+      $$('[data-tab]', main).forEach((b) => (b.onclick = () => ((tab = b.dataset.tab), draw())));
       const root = $('#rt');
+
+      // outline: select, insert, drag (delegated, so it keeps working after the outline refreshes)
+      const outline = $('#rt-outline');
+      if (outline) {
+        outline.addEventListener('click', (e) => {
+          const insBtn = e.target.closest('[data-ins-menu]');
+          if (insBtn) {
+            e.stopPropagation();
+            return insertMenu(Number(insBtn.dataset.insMenu), insBtn);
+          }
+          const el = e.target.closest('[data-ol]');
+          if (!el) return;
+          sel = Number(el.dataset.ol);
+          $$('.ol-item.sel', outline).forEach((x) => x.classList.remove('sel'));
+          el.classList.add('sel');
+          redrawInspector();
+          if (window.innerWidth < 900) $('#rt-insp').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+        outline.addEventListener('dragstart', (e) => {
+          const el = e.target.closest('[data-ol]');
+          if (!el) return;
+          e.dataTransfer.setData('text/plain', el.dataset.ol);
+          e.dataTransfer.effectAllowed = 'move';
+          el.classList.add('dragging');
+        });
+        outline.addEventListener('dragend', (e) => {
+          const el = e.target.closest && e.target.closest('[data-ol]');
+          if (el) el.classList.remove('dragging');
+        });
+        let target = null;
+        outline.addEventListener('dragover', (e) => {
+          const it = e.target.closest('[data-ol]');
+          if (!it) return;
+          e.preventDefault();
+          const r2 = it.getBoundingClientRect();
+          const after = e.clientY > r2.top + r2.height / 2;
+          $$('.drop-before,.drop-after', outline).forEach((x) => x.classList.remove('drop-before', 'drop-after'));
+          it.classList.add(after ? 'drop-after' : 'drop-before');
+          target = Number(it.dataset.ol) + (after ? 1 : 0);
+        });
+        outline.addEventListener('dragleave', (e) => !outline.contains(e.relatedTarget) && $$('.drop-before,.drop-after', outline).forEach((x) => x.classList.remove('drop-before', 'drop-after')));
+        outline.addEventListener('drop', (e) => {
+          e.preventDefault();
+          const from = Number(e.dataTransfer.getData('text/plain'));
+          if (target == null || isNaN(from)) return;
+          if (moveBlock(from, target)) redraw();
+          else redrawOutline();
+        });
+      }
+
+      // inspector fields
       root.addEventListener('input', (e) => {
-        const el = e.target.closest('[data-bind]');
-        if (!el || el.type === 'checkbox' || el.tagName === 'SELECT') return;
-        set(el.dataset.bind, el.value);
-        const m = /^fields\.(\d+)\.label$/.exec(el.dataset.bind);
-        if (m && rekey(D.fields[Number(m[1])])) {
-          const tag = el.closest('.builder-item').querySelector('.kw');
-          if (tag) tag.textContent = '{' + D.fields[Number(m[1])].key + '}';
+        const el = e.target;
+        if (el.dataset.f && sel >= 0) {
+          const f = D.fields[sel];
+          const k = el.dataset.f;
+          if (k === 'label' || k === 'help' || k === 'placeholder' || k === 'min' || k === 'max' || k === 'maxLength' || (k === 'default' && el.tagName === 'INPUT')) {
+            f[k] = k === 'default' && f.type === 'multiselect' ? el.value.split(',').map((x) => x.trim()).filter(Boolean) : el.value;
+            if (k === 'label' && f._new && isInput(f)) {
+              const next = slugKey(f.label, D.fields.filter((x) => x !== f).map((x) => x.key));
+              if (next !== f.key) {
+                renameKey(f.key, next);
+                f.key = next;
+                const kw = $('#rt-insp .kw');
+                if (kw) kw.textContent = '{' + next + '}';
+              }
+            }
+            mark();
+            if (k === 'label') {
+              const lab = $('[data-ol="' + sel + '"] .ol-label', root);
+              if (lab) lab.firstChild.textContent = f.label || 'Untitled question';
+            }
+          }
+        }
+        if (el.dataset.optInput != null && sel >= 0) {
+          D.fields[sel].options[Number(el.dataset.optInput)] = el.value;
+          mark();
+        }
+        if (el.dataset.cond && el.dataset.part === 'value' && el.tagName === 'INPUT') {
+          groupFor(el.dataset.cond).when[Number(el.dataset.i)].value = el.value;
+          mark();
+        }
+        if (el.dataset.l) {
+          const [list, i, prop] = el.dataset.l.split('.');
+          D[list][Number(i)][prop] = el.value;
+          mark();
+        }
+        if (el.dataset.s && el.type !== 'checkbox') {
+          D[el.dataset.s] = el.value;
+          mark();
         }
       });
       root.addEventListener('change', (e) => {
-        const el = e.target.closest('[data-bind]');
-        if (!el) return;
-        set(el.dataset.bind, el.type === 'checkbox' ? el.checked : el.value);
-        const m = /^(.*)\.when\.(\d+)\.(field|op)$/.exec(el.dataset.bind);
-        if (m) {
-          // a new field or operator may need a different value box
-          const c = get(m[1]).when[Number(m[2])];
-          if (m[3] === 'field') (c.op = defaultOp(c.field)), (c.value = '');
+        const el = e.target;
+        if (el.dataset.f && sel >= 0) {
+          const f = D.fields[sel];
+          const k = el.dataset.f;
+          if (k === 'type') {
+            const wasInput = isInput(f);
+            f.type = el.value;
+            if (CHOICE.indexOf(f.type) >= 0 && !f.options.length) f.options = ['Option 1', 'Option 2'];
+            if (!isInput(f)) f.required = false;
+            if (wasInput && !isInput(f) && dependents(f.key).length) toast('Some conditions used this question’s answer; they now point at nothing and need fixing.', true);
+            // conditions on this question may no longer make sense for the new type
+            allGroups().forEach((g) => g.when.forEach((c) => c.field === f.key && opsFor(f).indexOf(c.op) < 0 && (c.op = opsFor(f)[0])));
+            delete f.default;
+            mark();
+            redraw();
+            return;
+          }
+          if (k === 'required') f.required = el.checked;
+          if (k === 'half') f.width = el.checked ? 'half' : 'full';
+          if (k === 'allowOther') f.allowOther = el.checked;
+          if (k === 'default' && el.tagName === 'SELECT') f.default = el.value;
+          mark();
+          redrawOutline();
+          return;
         }
-        const tm = /^fields\.(\d+)\.type$/.exec(el.dataset.bind);
-        if (tm) {
-          const f = D.fields[Number(tm[1])];
-          if (f.type === 'heading') f.required = false;
-          if ((f.type === 'select' || f.type === 'multiselect') && !f.options) f.options = 'Option 1\nOption 2';
+        if (el.dataset.optInput != null && sel >= 0) {
+          // renaming an option keeps conditions that used the old wording
+          const f = D.fields[sel];
+          const old = el.dataset.old;
+          if (old && old !== el.value) allGroups().forEach((g) => g.when.forEach((c) => c.field === f.key && c.value === old && (c.value = el.value)));
+          el.dataset.old = el.value;
+          redrawOutline();
+          return;
         }
-        if (el.hasAttribute('data-rerender') || el.hasAttribute('data-rerender-on-blur') || /\.label$/.test(el.dataset.bind)) {
-          const y = window.scrollY;
-          draw();
-          window.scrollTo(0, y);
+        if (el.dataset.cond) {
+          const g = groupFor(el.dataset.cond);
+          if (el.dataset.part === 'match') g.match = el.value;
+          else {
+            const c = g.when[Number(el.dataset.i)];
+            c[el.dataset.part] = el.value;
+            if (el.dataset.part === 'field') {
+              c.op = opsFor(byKey(c.field))[0];
+              c.value = '';
+            }
+          }
+          mark();
+          if (tab === 'questions') {
+            redrawInspector();
+            redrawOutline();
+          } else redraw();
+          return;
+        }
+        if (el.dataset.l && el.tagName === 'SELECT') {
+          const [list, i, prop] = el.dataset.l.split('.');
+          D[list][Number(i)][prop] = el.value;
+          mark();
+        }
+        if (el.dataset.s) {
+          D[el.dataset.s] = el.type === 'checkbox' ? el.checked : el.value;
+          mark();
+          if (el.dataset.s === 'name' || el.dataset.s === 'icon') $('h1', main).textContent = (D.icon || '📋') + ' ' + (D.name || 'New request type');
         }
       });
       root.addEventListener('click', (e) => {
-        const b = e.target.closest('[data-act]');
-        if (!b) return;
-        const act = b.dataset.act;
-        const i = Number(b.dataset.i);
-        const listName = b.dataset.list;
-        if (act === 'add-field') D.fields.push({ _new: true, key: slugKey('question', inputFields().map((f) => f.key)), label: '', type: 'text', required: false, help: '', showIf: { match: 'all', when: [] } });
-        if (act === 'add-heading') D.fields.push({ key: 'section_' + Date.now().toString(36), label: 'Section', type: 'heading', help: '', showIf: { match: 'all', when: [] } });
-        if (act === 'add-rule') D.rules.push({ name: 'Rule ' + (D.rules.length + 1), condition: { match: 'all', when: [] }, setPriority: '', setTeamId: '', setAssignee: '', addTags: '', addWatchers: '' });
-        if (act === 'add-task') D.tasks.push({ title: '', assigneeEmail: '', condition: { match: 'all', when: [] } });
-        if (act === 'del') {
-          if (listName === 'fields') {
-            const key = D.fields[i].key;
-            const used = [].concat(D.fields.map((x) => x.showIf), D.rules.map((x) => x.condition), D.tasks.map((x) => x.condition)).some((g) => g && g.when.some((c) => c.field === key));
-            if (used && !confirm('Other conditions use this question. Delete it and those conditions?')) return;
-            const drop = (g) => g && (g.when = g.when.filter((c) => c.field !== key));
-            D.fields.forEach((x) => drop(x.showIf));
-            D.rules.forEach((x) => drop(x.condition));
-            D.tasks.forEach((x) => drop(x.condition));
+        const t = e.target;
+        const q = t.closest('[data-q-act]');
+        if (q && sel >= 0) {
+          const act = q.dataset.qAct;
+          const f = D.fields[sel];
+          if (act === 'up' || act === 'down') {
+            // a section moves as a block with its questions, past whole blocks
+            const n = D.fields.length;
+            const blockEnd = (k) => {
+              let e2 = k + 1;
+              if (D.fields[k].type === 'heading') while (e2 < n && D.fields[e2].type !== 'heading') e2++;
+              return e2;
+            };
+            let to;
+            if (act === 'up') {
+              if (sel === 0) return;
+              to = sel - 1;
+              if (f.type === 'heading') while (to > 0 && D.fields[to].type !== 'heading') to--;
+            } else {
+              const e2 = blockEnd(sel);
+              if (e2 >= n) return;
+              to = f.type === 'heading' ? blockEnd(e2) : e2 + 1;
+            }
+            if (moveBlock(sel, to)) redraw();
           }
-          D[listName].splice(i, 1);
-        }
-        if (act === 'up' || act === 'down') {
-          const j = act === 'up' ? i - 1 : i + 1;
-          const L = D[listName];
-          [L[i], L[j]] = [L[j], L[i]];
-          if (listName === 'fields') {
-            // conditions may only look at earlier questions
-            D.fields.forEach((f, k) => {
-              const before = D.fields.slice(0, k).map((x) => x.key);
-              f.showIf.when = f.showIf.when.filter((c) => before.indexOf(c.field) >= 0);
-            });
+          if (act === 'dup') {
+            const copy = JSON.parse(JSON.stringify(f));
+            copy._new = true;
+            copy.label = f.label + ' (copy)';
+            copy.key = slugKey(copy.label, D.fields.map((x) => x.key));
+            D.fields.splice(sel + 1, 0, copy);
+            sel++;
+            mark();
+            redraw();
           }
+          if (act === 'del') {
+            const deps = isInput(f) ? dependents(f.key) : [];
+            if (deps.length && !confirm(deps.length + ' other item(s) depend on this answer. Delete it and remove those conditions?')) return;
+            if (!deps.length && !confirm('Delete “' + (f.label || 'this item') + '”?')) return;
+            allGroups().forEach((g) => (g.when = g.when.filter((c) => c.field !== f.key)));
+            D.fields.splice(sel, 1);
+            sel = Math.min(sel, D.fields.length - 1);
+            mark();
+            redraw();
+          }
+          if (act === 'rekey') {
+            const next = prompt('New answer code (lowercase letters, numbers and _):', f.key);
+            if (!next || next === f.key) return;
+            if (!/^[a-z][a-z0-9_]{0,40}$/.test(next)) return toast('Use lowercase letters, numbers and _, starting with a letter.', true);
+            if (D.fields.some((x) => x.key === next)) return toast('Another question already uses {' + next + '}.', true);
+            renameKey(f.key, next);
+            f.key = next;
+            delete f._new;
+            mark();
+            redraw();
+          }
+          return;
         }
-        if (act === 'cond-add') {
-          const g = get(b.dataset.path);
-          const m = /^fields\.(\d+)/.exec(b.dataset.path);
-          const avail = inputFields(m ? Number(m[1]) : undefined);
+        if (t.closest('[data-opt-add]') && sel >= 0) {
+          D.fields[sel].options.push('Option ' + (D.fields[sel].options.length + 1));
+          mark();
+          redrawInspector();
+          const ins = $$('#rt-insp [data-opt-input]');
+          if (ins.length) ins[ins.length - 1].select();
+          return;
+        }
+        if (t.closest('[data-opt-bulk]') && sel >= 0) {
+          const f = D.fields[sel];
+          modal('Options for “' + (f.label || 'question') + '”', '<label class="field">One option per line<textarea name="o" rows="10">' + esc(f.options.join('\n')) + '</textarea></label>', async (form) => {
+            f.options = form.o.value.split('\n').map((x) => x.trim()).filter((x, i, a) => x && a.indexOf(x) === i);
+            mark();
+            redraw();
+          }, 'Use these');
+          return;
+        }
+        const od = t.closest('[data-opt-del]');
+        if (od && sel >= 0) {
+          const f = D.fields[sel];
+          const old = f.options[Number(od.dataset.optDel)];
+          if (allGroups().some((g) => g.when.some((c) => c.field === f.key && c.value === old)) && !confirm('Conditions use “' + old + '”. Remove the option anyway?')) return;
+          f.options.splice(Number(od.dataset.optDel), 1);
+          mark();
+          redrawInspector();
+          return;
+        }
+        const ca = t.closest('[data-cond-add]');
+        if (ca) {
+          const owner = ca.dataset.condAdd;
+          const avail = availFor(owner);
           const f = avail[avail.length - 1];
-          g.when.push({ field: f.key, op: defaultOp(f.key), value: '' });
+          groupFor(owner).when.push({ field: f.key, op: opsFor(f)[0], value: '' });
+          mark();
+          if (tab === 'questions') (redrawInspector(), redrawOutline());
+          else redraw();
+          return;
         }
-        if (act === 'cond-del') get(b.dataset.path).when.splice(i, 1);
-        const y = window.scrollY;
-        draw();
-        window.scrollTo(0, y);
+        const cd = t.closest('[data-cond-del]');
+        if (cd) {
+          groupFor(cd.dataset.condDel).when.splice(Number(cd.dataset.i), 1);
+          mark();
+          if (tab === 'questions') (redrawInspector(), redrawOutline());
+          else redraw();
+          return;
+        }
+        const la = t.closest('[data-l-act]');
+        if (la) {
+          const L = D[la.dataset.list];
+          const i = Number(la.dataset.i);
+          const act = la.dataset.lAct;
+          if (act === 'insert') L.splice(i, 0, la.dataset.list === 'rules' ? { name: 'Rule ' + (L.length + 1), condition: { match: 'all', when: [] }, setPriority: '', setTeamId: '', setAssignee: '', addTags: '', addWatchers: '' } : { title: '', assigneeEmail: '', condition: { match: 'all', when: [] } });
+          if (act === 'del') L.splice(i, 1);
+          if (act === 'dup') L.splice(i + 1, 0, JSON.parse(JSON.stringify(L[i])));
+          if (act === 'up' || act === 'down') {
+            const j = act === 'up' ? i - 1 : i + 1;
+            [L[i], L[j]] = [L[j], L[i]];
+          }
+          mark();
+          redraw();
+          return;
+        }
+        const jump = t.closest('[data-jump]');
+        if (jump) {
+          e.preventDefault();
+          sel = Number(jump.dataset.jump);
+          tab = 'questions';
+          draw();
+          const it = $('[data-ol="' + sel + '"]');
+          if (it) it.scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        const jt = t.closest('[data-jump-tab]');
+        if (jt) {
+          e.preventDefault();
+          tab = jt.dataset.jumpTab;
+          draw();
+          return;
+        }
+        const code = t.closest('[data-code]');
+        if (code) {
+          const inp = $('#rt-subject');
+          inp.value = (inp.value ? inp.value.replace(/\s*$/, ' ') : '') + code.dataset.code;
+          D.subjectTemplate = inp.value;
+          mark();
+          inp.focus();
+        }
+        if (t.id === 't-reset') {
+          $('#t-form').reset();
+          runTest();
+        }
       });
+      // option drag to reorder
+      const optList = $('.opt-list', root);
+      if (optList) {
+        let from = null;
+        optList.addEventListener('dragstart', (e) => (from = Number(e.target.closest('[data-opt]').dataset.opt)));
+        optList.addEventListener('dragover', (e) => e.target.closest('[data-opt]') && e.preventDefault());
+        optList.addEventListener('drop', (e) => {
+          const to = e.target.closest('[data-opt]');
+          if (from == null || !to) return;
+          e.preventDefault();
+          const o = D.fields[sel].options;
+          const [it] = o.splice(from, 1);
+          o.splice(Number(to.dataset.opt), 0, it);
+          mark();
+          redrawInspector();
+        });
+      }
+      const tf = $('#t-form');
+      if (tf) {
+        tf.addEventListener('input', runTest);
+        tf.addEventListener('change', runTest);
+      }
+
       const save = async (btn) => {
+        const problem = orderProblem();
+        if (problem) return toast(problem, true);
         const done = busy(btn, 'Saving…');
         try {
           const payload = JSON.parse(JSON.stringify(D));
           payload.id = found ? found.id : undefined;
           payload.fields.forEach((f) => delete f._new);
           const out = await call('saveRequestType', payload);
+          dirty = false;
           await refreshBoot();
           toast('Saved');
-          go('admin-request-type', { id: out.saved.id }, true);
+          if (!found) go('admin-request-type', { id: out.saved.id }, true);
+          else {
+            // keep working where you were; adopt the server's cleaned-up keys
+            out.saved.fields.forEach((f, i) => D.fields[i] && (D.fields[i].key = f.key));
+            done();
+            redraw();
+          }
         } catch (err) {
           fail(err);
           done();
         }
       };
       $('#rt-save').onclick = () => save($('#rt-save'));
-      $('#rt-save2').onclick = () => save($('#rt-save2'));
       if ($('#rt-del'))
         $('#rt-del').onclick = async () => {
           if (!confirm('Delete “' + found.name + '”? Tickets already created from it keep their answers.')) return;
@@ -1630,12 +2274,15 @@
           go('admin-request-types');
         };
     }
-
-    function defaultOp(key) {
-      const f = D.fields.find((x) => x.key === key);
-      if (!f) return 'equals';
-      return f.type === 'multiselect' ? 'includes' : f.type === 'checkbox' ? 'isSet' : f.type === 'date' ? 'withinDays' : 'equals';
-    }
+    // Ctrl/Cmd+S saves
+    const onKey = (e) => {
+      if (!$('#rt-save')) return document.removeEventListener('keydown', onKey);
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        $('#rt-save').click();
+      }
+    };
+    document.addEventListener('keydown', onKey);
 
     draw();
   };

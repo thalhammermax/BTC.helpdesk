@@ -54,19 +54,41 @@ const Logic = {
     return group.match === 'any' ? list.some((c) => Logic.test(c, answers, today)) : list.every((c) => Logic.test(c, answers, today));
   },
 
-  /** Answers with hidden fields removed, in field order (a field can only depend on earlier ones). */
+  /**
+   * Answers with hidden fields removed, in field order (a field can only depend on earlier ones).
+   * A section's condition hides every question in it, up to the next section.
+   */
   visibleAnswers(fields, raw, today) {
     const out = {};
+    let sectionOn = true;
     for (const f of fields) {
-      if (f.type === 'heading') continue;
-      if (Logic.passes(f.showIf, out, today)) out[f.key] = raw[f.key];
+      if (f.type === 'heading') {
+        sectionOn = Logic.passes(f.showIf, out, today);
+        continue;
+      }
+      if (f.type === 'paragraph') continue;
+      if (sectionOn && Logic.passes(f.showIf, out, today)) out[f.key] = raw[f.key];
     }
     return out;
+  },
+
+  /** Which items (questions, sections, info text) are on screen for these answers. */
+  shown(fields, raw, today) {
+    const answers = Logic.visibleAnswers(fields, raw, today);
+    const on = {};
+    let sectionOn = true;
+    for (const f of fields) {
+      if (f.type === 'heading') sectionOn = Logic.passes(f.showIf, answers, today);
+      on[f.key] = f.type === 'heading' ? sectionOn : sectionOn && Logic.passes(f.showIf, answers, today);
+    }
+    return on;
   },
 };
 
 const Forms = {
-  FIELD_TYPES: ['text', 'textarea', 'email', 'date', 'number', 'select', 'multiselect', 'checkbox', 'heading'],
+  FIELD_TYPES: ['text', 'textarea', 'email', 'phone', 'url', 'number', 'date', 'time', 'select', 'radio', 'multiselect', 'checkbox', 'yesno', 'heading', 'paragraph'],
+  CHOICE_TYPES: ['select', 'radio', 'multiselect'],
+  NO_INPUT: ['heading', 'paragraph'],
 
   today() {
     return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
@@ -134,15 +156,36 @@ const Forms = {
     const name = String(a.name || '').trim();
     if (!name) throw new Error('Give the request type a name.');
     const keys = [];
+    const inputSoFar = [];
     const fields = (a.fields || []).map((f, i) => {
       const type = Forms.FIELD_TYPES.indexOf(f.type) >= 0 ? f.type : 'text';
       const label = String(f.label || '').trim();
       if (!label) throw new Error('Field ' + (i + 1) + ' needs a label.');
       const key = f.key && /^[a-z][a-z0-9_]{0,40}$/.test(f.key) && keys.indexOf(f.key) < 0 ? f.key : Forms.slug(label, keys);
-      const showIf = Forms.cleanGroup(f.showIf, keys.slice(), 'Field “' + label + '”');
+      const showIf = Forms.cleanGroup(f.showIf, inputSoFar.slice(), (type === 'heading' ? 'Section “' : 'Question “') + label + '”');
       keys.push(key);
-      const out = { key, label: label.slice(0, 300), type, required: type !== 'heading' && !!f.required, help: String(f.help || '').slice(0, 1000), showIf };
-      if (type === 'select' || type === 'multiselect') {
+      const input = Forms.NO_INPUT.indexOf(type) < 0;
+      if (input) inputSoFar.push(key);
+      const out = { key, label: label.slice(0, 300), type, required: input && !!f.required, help: String(f.help || '').slice(0, type === 'paragraph' ? 4000 : 1000), showIf };
+      if (input) {
+        out.placeholder = String(f.placeholder || '').slice(0, 200);
+        out.width = f.width === 'half' ? 'half' : 'full';
+        if (f.default != null && f.default !== '') out.default = Array.isArray(f.default) ? f.default.map(String) : String(f.default).slice(0, 500);
+      }
+      if (type === 'number' || type === 'date') {
+        const lim = (v) => {
+          v = String(v == null ? '' : v).trim();
+          if (!v) return '';
+          if (type === 'date' && v !== 'today' && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('“' + label + '”: date limits are yyyy-mm-dd or “today”.');
+          if (type === 'number' && !isFinite(Number(v))) throw new Error('“' + label + '”: limits must be numbers.');
+          return v;
+        };
+        out.min = lim(f.min);
+        out.max = lim(f.max);
+      }
+      if (type === 'text' || type === 'textarea') out.maxLength = Math.max(0, Math.min(5000, Math.round(Number(f.maxLength)) || 0));
+      if (Forms.CHOICE_TYPES.indexOf(type) >= 0) out.allowOther = !!f.allowOther;
+      if (Forms.CHOICE_TYPES.indexOf(type) >= 0) {
         out.options = (Array.isArray(f.options) ? f.options : String(f.options || '').split('\n'))
           .map((o) => String(o).trim())
           .filter((o, j, arr) => o && arr.indexOf(o) === j)
@@ -151,7 +194,7 @@ const Forms = {
       }
       return out;
     });
-    const inputKeys = fields.filter((f) => f.type !== 'heading').map((f) => f.key);
+    const inputKeys = fields.filter((f) => Forms.NO_INPUT.indexOf(f.type) < 0).map((f) => f.key);
     const email = (e) => {
       const v = Users.normalize(e);
       if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new Error('Not a valid email address: ' + e);
@@ -231,10 +274,13 @@ const Forms = {
     const fields = type.fields || [];
     const typed = {};
     for (const f of fields) {
-      if (f.type === 'heading') continue;
+      if (Forms.NO_INPUT.indexOf(f.type) >= 0) continue;
       let v = raw[f.key];
       if (f.type === 'checkbox') v = v === true || v === 'true' || v === 'on' || v === 'yes';
-      else if (f.type === 'multiselect') v = (Array.isArray(v) ? v : v ? [v] : []).map(String).filter((x) => (f.options || []).indexOf(x) >= 0);
+      else if (f.type === 'multiselect')
+        v = (Array.isArray(v) ? v : v ? [v] : [])
+          .map((x) => String(x).trim().slice(0, 300))
+          .filter((x, i, arr) => x && arr.indexOf(x) === i && ((f.options || []).indexOf(x) >= 0 || f.allowOther));
       else v = String(v == null ? '' : v).trim().slice(0, 5000);
       typed[f.key] = v;
     }
@@ -244,10 +290,25 @@ const Forms = {
       const v = answers[f.key];
       if (f.required && Logic.isEmpty(v)) throw new Error('Please fill in “' + f.label + '”.');
       if (Logic.isEmpty(v)) continue;
-      if (f.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new Error('“' + f.label + '” must be an email address.');
-      if (f.type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('“' + f.label + '” must be a date.');
-      if (f.type === 'number' && !isFinite(Number(v))) throw new Error('“' + f.label + '” must be a number.');
-      if (f.type === 'select' && (f.options || []).indexOf(v) < 0) throw new Error('Choose one of the options for “' + f.label + '”.');
+      const L = '“' + f.label + '”';
+      if (f.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new Error(L + ' must be an email address.');
+      if (f.type === 'phone' && !/^[+()\d\s.\-x]{7,25}$/i.test(v)) throw new Error(L + ' must be a phone number.');
+      if (f.type === 'url' && !/^https?:\/\/\S+$/i.test(v)) throw new Error(L + ' must be a web address starting with http:// or https://');
+      if (f.type === 'time' && !/^\d{2}:\d{2}$/.test(v)) throw new Error(L + ' must be a time.');
+      if (f.type === 'yesno' && v !== 'Yes' && v !== 'No') throw new Error('Answer yes or no for ' + L + '.');
+      if (f.type === 'date') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error(L + ' must be a date.');
+        const lim = (x) => (x === 'today' ? Forms.today() : x);
+        if (f.min && v < lim(f.min)) throw new Error(L + (f.min === 'today' ? ' can’t be in the past.' : ' must be on or after ' + f.min + '.'));
+        if (f.max && v > lim(f.max)) throw new Error(L + (f.max === 'today' ? ' can’t be in the future.' : ' must be on or before ' + f.max + '.'));
+      }
+      if (f.type === 'number') {
+        if (!isFinite(Number(v))) throw new Error(L + ' must be a number.');
+        if (f.min !== '' && f.min != null && Number(v) < Number(f.min)) throw new Error(L + ' must be at least ' + f.min + '.');
+        if (f.max !== '' && f.max != null && Number(v) > Number(f.max)) throw new Error(L + ' must be at most ' + f.max + '.');
+      }
+      if (f.maxLength && String(v).length > f.maxLength) throw new Error(L + ' can be at most ' + f.maxLength + ' characters.');
+      if ((f.type === 'select' || f.type === 'radio') && (f.options || []).indexOf(v) < 0 && !f.allowOther) throw new Error('Choose one of the options for ' + L + '.');
     }
     return answers;
   },
@@ -260,9 +321,11 @@ const Forms = {
     const fields = type.fields || [];
     const today = Forms.today();
     const lines = [];
+    const on = Logic.shown(fields, answers, today);
     for (const f of fields) {
+      if (f.type === 'paragraph') continue;
       if (f.type === 'heading') {
-        if (Logic.passes(f.showIf, answers, today)) lines.push('', '— ' + f.label + ' —');
+        if (on[f.key]) lines.push('', '— ' + f.label + ' —');
         continue;
       }
       if (f.key in answers && !Logic.isEmpty(answers[f.key])) lines.push(f.label + ': ' + Forms.format(f, answers[f.key]));

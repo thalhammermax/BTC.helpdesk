@@ -281,7 +281,7 @@ const Api = {
         const type = lk.types[t.typeId];
         const fields = type ? type.fields || [] : [];
         const rows = [];
-        for (const f of fields) if (f.type !== 'heading' && f.key in t.answers && !Logic.isEmpty(t.answers[f.key])) rows.push({ label: f.label, value: Forms.format(f, t.answers[f.key]) });
+        for (const f of fields) if (f.type !== 'heading' && f.type !== 'paragraph' && f.key in t.answers && !Logic.isEmpty(t.answers[f.key])) rows.push({ label: f.label, value: Forms.format(f, t.answers[f.key]) });
         for (const k of Object.keys(t.answers)) if (!fields.some((f) => f.key === k) && !Logic.isEmpty(t.answers[k])) rows.push({ label: k, value: Array.isArray(t.answers[k]) ? t.answers[k].join(', ') : String(t.answers[k]) });
         request = { typeName: type ? type.name : 'Request', icon: type ? type.icon : '📋', rows };
       }
