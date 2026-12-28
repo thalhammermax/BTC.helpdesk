@@ -65,6 +65,7 @@ const Api = {
     getSettings: 'admin',
     saveSettings: 'admin',
     mailLog: 'admin',
+    activityLog: 'admin',
     checkMailNow: 'admin',
     systemStatus: 'owner',
     repairSetup: 'owner',
@@ -783,6 +784,40 @@ const Api = {
       return Api.methods.getSettings();
     },
 
+    /** Everything the help desk records, newest first, across all tickets. args: {kind, actor, q, from, to, offset, limit} */
+    activityLog(user, a) {
+      const ACCOUNT = /^(ms_|google_|account_|password_link$|remote_sos$)/;
+      const tickets = {};
+      Db.table('Tickets').all().forEach((t) => (tickets[t.id] = t));
+      const all = Db.table('Events').all();
+      const actors = {};
+      all.forEach((e) => (actors[e.actor || ''] = true));
+      let ev = all;
+      if (a.kind === 'accounts') ev = ev.filter((e) => ACCOUNT.test(e.type));
+      else if (a.kind === 'tickets') ev = ev.filter((e) => !ACCOUNT.test(e.type));
+      if (a.actor === '-') ev = ev.filter((e) => !e.actor);
+      else if (a.actor) ev = ev.filter((e) => e.actor === a.actor);
+      if (a.from) ev = ev.filter((e) => String(e.at).slice(0, 10) >= a.from);
+      if (a.to) ev = ev.filter((e) => String(e.at).slice(0, 10) <= a.to);
+      const q = String(a.q || '').trim().toLowerCase();
+      if (q)
+        ev = ev.filter((e) => {
+          const t = tickets[e.ticketId];
+          return (e.type + ' ' + e.actor + ' ' + JSON.stringify(e.data || {}) + ' ' + (t ? Settings.ref(t.id) + ' #' + t.id + ' ' + t.subject : '')).toLowerCase().indexOf(q) >= 0;
+        });
+      // newest first; events recorded in the same instant keep newest-first too (the sort is stable)
+      ev = ev.slice().reverse().sort((x, y) => (x.at < y.at ? 1 : x.at > y.at ? -1 : 0));
+      const offset = Math.max(0, Number(a.offset) || 0);
+      const limit = Math.min(5000, Math.max(1, Number(a.limit) || 100));
+      return {
+        total: ev.length,
+        actors: Object.keys(actors).filter(Boolean).sort().map((e) => ({ email: e, name: Users.displayName(e) })),
+        items: ev.slice(offset, offset + limit).map((e) => {
+          const t = tickets[e.ticketId];
+          return { at: e.at, actor: e.actor || '', type: e.type, data: e.data || {}, ticketId: e.ticketId || null, ticketRef: t ? Settings.ref(t.id) : '', subject: t ? t.subject : '' };
+        }),
+      };
+    },
     mailLog(user, a) {
       const rows = Db.table('MailLog')
         .all()

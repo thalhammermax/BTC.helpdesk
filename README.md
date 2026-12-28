@@ -155,3 +155,5 @@ If it can't run the checks, it refuses everyone. This needs the Graph permission
 - The Accounts card shows accounts blocked in Microsoft or suspended in Google, on matches and on the linked account, with Reactivate. Linking or creating can reactivate at the same time.
 - The SSO menu has *Google groups, OU & status…*: see the person's OU and groups, move OU, add/remove groups, unsuspend. Changes are noted on the ticket.
 - Guardrails: Google admins and Microsoft-protected accounts (admin roles, owners, protected list) are refused; groups and OUs listed in Settings are off-limits (sub-OUs included).
+
+**Activity log (admins):** Admin → Activity log lists everything the help desk records across all tickets, newest first: SSO and account actions (password/MFA resets, account creation and linking, reactivation, Google groups/OU changes, password links) and ticket changes. Filter by kind, person, dates or text; export to CSV. Secrets (passwords, links, access passes) are never recorded.

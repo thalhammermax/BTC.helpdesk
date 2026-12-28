@@ -267,6 +267,7 @@
         nav += item('admin-categories', {}, 'Categories', r.page === 'admin-categories');
         nav += item('admin-settings', {}, 'Settings', r.page === 'admin-settings');
         nav += item('admin-mail', {}, 'Mail log', r.page === 'admin-mail');
+        nav += item('admin-activity', {}, 'Activity log', r.page === 'admin-activity');
       }
       if (S.boot.me.isOwner) nav += item('admin-system', {}, 'System (owners)', r.page === 'admin-system');
     }
@@ -3241,6 +3242,73 @@
     if ($('#jira-forget')) $('#jira-forget').onclick = (e) => run(e.target, 'jiraForget', {});
     if (running) jiraTimer = setTimeout(loadJira, 15000);
   }
+
+  /** Admin: everything that happened, across all tickets. */
+  PAGES['admin-activity'] = async (main, r, current) => {
+    const f = { kind: r.kind || '', actor: r.actor || '', q: r.q || '', from: r.from || '', to: r.to || '' };
+    let out = await call('activityLog', Object.assign({ limit: 100 }, f));
+    if (!current()) return;
+    const who = (email) => (email ? (out.actors.find((a) => a.email === email) || {}).name || email : 'System');
+    const rowHtml = (e) =>
+      '<div class="act-row"><div class="act-when muted small" title="' + esc(when(e.at)) + '">' + esc(when(e.at)) + '</div>' +
+      '<div class="act-what"><strong>' + esc(who(e.actor)) + '</strong> ' + esc(eventText(e)) + '</div>' +
+      '<div class="act-ticket small">' + (e.ticketId ? link('ticket', { id: Number(e.ticketId) }, esc(ref(e.ticketId, e.ticketRef))) + ' <span class="muted">' + esc(e.subject) + '</span>' : '') + '</div></div>';
+    let shown = out.items.length;
+    main.innerHTML =
+      '<div class="topline"><h1>Activity log</h1><button class="btn" id="act-csv">Export CSV</button></div>' +
+      '<p class="muted">Everything the help desk records, newest first: account and sign-in actions, Google changes, and ticket changes.</p>' +
+      '<form class="act-filters" id="act-f">' +
+      '<select name="kind">' + opts([{ value: 'accounts', label: 'Accounts & sign-in (SSO, Microsoft, Google)' }, { value: 'tickets', label: 'Ticket changes' }], f.kind, 'Everything') + '</select>' +
+      '<select name="actor">' + opts([{ value: '-', label: 'System (automatic)' }].concat(out.actors.map((a) => ({ value: a.email, label: a.name }))), f.actor, 'Anyone') + '</select>' +
+      '<label class="act-date">From <input type="date" name="from" value="' + esc(f.from) + '"></label><label class="act-date">To <input type="date" name="to" value="' + esc(f.to) + '"></label>' +
+      '<input name="q" value="' + esc(f.q) + '" placeholder="Search: email, ticket number, group…"><button class="btn primary">Filter</button>' +
+      (f.kind || f.actor || f.q || f.from || f.to ? '<button type="button" class="btn" id="act-clear">Clear</button>' : '') + '</form>' +
+      '<div class="small muted" id="act-count" style="margin:8px 0">' + out.total + ' event' + (out.total === 1 ? '' : 's') + '</div>' +
+      (out.items.length ? '<div class="card act-list" id="act-list">' + out.items.map(rowHtml).join('') + '</div>' : '<div class="empty">Nothing matches.</div>') +
+      (out.total > shown ? '<div style="margin-top:10px"><button class="btn" id="act-more">Show more</button></div>' : '');
+    $('#act-f').onsubmit = (e) => {
+      e.preventDefault();
+      const v = Object.fromEntries(new FormData(e.target));
+      Object.keys(v).forEach((k) => !v[k] && delete v[k]);
+      go('admin-activity', v);
+    };
+    if ($('#act-clear')) $('#act-clear').onclick = () => go('admin-activity', {});
+    if ($('#act-more'))
+      $('#act-more').onclick = async (e) => {
+        const done = busy(e.target);
+        try {
+          const more = await call('activityLog', Object.assign({ limit: 100, offset: shown }, f));
+          more.actors = out.actors;
+          $('#act-list').insertAdjacentHTML('beforeend', more.items.map(rowHtml).join(''));
+          shown += more.items.length;
+          if (shown >= out.total) e.target.remove();
+          else done();
+        } catch (err) {
+          fail(err);
+          done();
+        }
+      };
+    $('#act-csv').onclick = async (e) => {
+      const done = busy(e.target, 'Exporting…');
+      try {
+        const all = await call('activityLog', Object.assign({ limit: 5000 }, f));
+        const cell = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+        const lines = [['When', 'Who', 'Email', 'What', 'Type', 'Ticket', 'Subject'].map(cell).join(',')].concat(
+          all.items.map((x) => [x.at, who(x.actor), x.actor, eventText(x), x.type, x.ticketId ? ref(x.ticketId, x.ticketRef) : '', x.subject].map(cell).join(','))
+        );
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv' }));
+        a.download = 'helpdesk-activity-' + todayIso() + '.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (all.total > all.items.length) toast('Exported the newest ' + all.items.length + ' of ' + all.total + ' events. Narrow the dates to export the rest.');
+      } catch (err) {
+        fail(err);
+      }
+      done();
+    };
+  };
 
   PAGES['admin-mail'] = async (main, r, current) => {
     const rows = await call('mailLog', { status: r.status || '' });

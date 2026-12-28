@@ -590,3 +590,29 @@ test('Google groups and OU: view, add, remove, move — with off-limits groups/O
   hd.as(VP);
   assert.throws(() => hd.api('googleProfile', { ticketId: t.id, email: em }));
 });
+
+test('admin activity log: everything across tickets, newest first, with filters; admins only', () => {
+  const { hd, g, t } = setup();
+  g.users.splice(0, g.users.length);
+  g.users.push({ id: 'u96', displayName: 'Noa Katz', surname: 'Katz', userPrincipalName: 'noa.katz@beth-tikvah.org', accountEnabled: true, otherMails: [] });
+  hd.api('entraLink', { ticketId: t.id, userId: 'u96' });
+  hd.api('entraResetPassword', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org' });
+  assert.throws(() => hd.api('activityLog', {}), /permission|admin|not allowed|Only/i);
+  hd.as(ADMIN);
+  const all = hd.api('activityLog', {});
+  assert.ok(all.total >= 3);
+  assert.ok(['ms_password_reset', 'password_link'].includes(all.items[0].type), 'newest first');
+  assert.equal(all.items[0].ticketId, t.id);
+  assert.ok(all.items[0].ticketRef);
+  const acc = hd.api('activityLog', { kind: 'accounts' });
+  assert.deepEqual(acc.items.map((x) => x.type).sort(), ['ms_account_linked', 'ms_password_reset', 'password_link']);
+  assert.equal(acc.items[acc.items.length - 1].type, 'ms_account_linked');
+  assert.ok(hd.api('activityLog', { kind: 'tickets' }).items.every((x) => !/^ms_/.test(x.type)));
+  assert.equal(hd.api('activityLog', { actor: AGENT, kind: 'accounts' }).total, 3);
+  assert.ok(hd.api('activityLog', { q: 'noa.katz@' }).total >= 2);
+  assert.equal(hd.api('activityLog', { from: '2099-01-01' }).total, 0);
+  assert.ok(all.actors.some((a) => a.email === AGENT));
+  assert.equal(hd.api('activityLog', { limit: 1, offset: 1 }).items.length, 1);
+  // nothing secret in the log
+  assert.ok(!JSON.stringify(all).includes(g.pushed || 'no-password-was-pushed'));
+});
