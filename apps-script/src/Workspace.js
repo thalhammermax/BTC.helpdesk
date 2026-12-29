@@ -123,6 +123,6 @@ const Workspace = {
   },
 
   log(user, a, type, data) {
-    if (a.ticketId) Tickets.logEvent(Tickets.get(a.ticketId).id, user.email, type, data);
+    Tickets.logEvent(a.ticketId ? Tickets.get(a.ticketId).id : null, user.email, type, data);
   },
 };

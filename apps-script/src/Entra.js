@@ -518,7 +518,7 @@ const Entra = {
       done.google = true;
     }
     if (!done.microsoft && !done.google) throw new Error('Nothing to reactivate.');
-    if (ticket) Tickets.logEvent(ticket.id, user.email, 'account_reactivated', { email, microsoft: done.microsoft, google: done.google });
+    Tickets.logEvent(ticket ? ticket.id : null, user.email, 'account_reactivated', { email, microsoft: done.microsoft, google: done.google });
     return done;
   },
 
@@ -562,7 +562,103 @@ const Entra = {
       }
     }
     if (!out.microsoft && !out.google) throw new Error(out.errors.join(' ') || 'Nothing was changed.');
-    if (ticket) Tickets.logEvent(ticket.id, user.email, 'account_signed_out', { email, microsoft: out.microsoft, google: out.google });
+    Tickets.logEvent(ticket ? ticket.id : null, user.email, 'account_signed_out', { email, microsoft: out.microsoft, google: out.google });
+    return out;
+  },
+
+  /**
+   * Accounts page search: by email or name, across Microsoft and Google. Returns one row per address with
+   * what each side knows. a: {q}.
+   */
+  search(user, a) {
+    const q = String(a.q || '').trim();
+    if (q.length < 2) throw new Error('Type at least 2 letters of a name or an email address.');
+    const people = {};
+    const row = (email) => (people[email] = people[email] || { email, name: '', microsoft: null, google: null });
+    const errors = [];
+    const ms = Entra.config().ready;
+    const isEmail = /^[^\s@']+@[^\s@']+\.[^\s@']+$/.test(q);
+    if (ms) {
+      try {
+        let list = [];
+        if (isEmail) {
+          const u = Entra.findUser(q);
+          if (u) list = [u];
+        } else {
+          const words = q.replace(/["\\]/g, '').split(/\s+/).filter(Boolean).slice(0, 3);
+          const search = words.map((w) => '"displayName:' + w + '"').join(' AND ');
+          const r = Entra.graph('get', '/users?$select=id,displayName,userPrincipalName,accountEnabled,jobTitle&$top=25&$search=' + encodeURIComponent(search), null, { headers: { ConsistencyLevel: 'eventual' } });
+          list = (r && r.value) || [];
+        }
+        list.forEach((u) => {
+          const p = row(String(u.userPrincipalName).toLowerCase());
+          p.name = p.name || u.displayName;
+          p.microsoft = { upn: u.userPrincipalName, enabled: u.accountEnabled !== false, jobTitle: u.jobTitle || '' };
+        });
+      } catch (e) {
+        errors.push('Microsoft: ' + e.message);
+      }
+    }
+    if (Entra.googleAdminAvailable()) {
+      try {
+        const query = isEmail ? "email:'" + q.replace(/'/g, '') + "'" : q.replace(/['"]/g, '');
+        const r = AdminDirectory.Users.list({ customer: 'my_customer', query, maxResults: 25, projection: 'basic', viewType: 'admin_view' });
+        ((r && r.users) || []).forEach((g) => {
+          const p = row(String(g.primaryEmail).toLowerCase());
+          p.name = p.name || (g.name && g.name.fullName) || '';
+          p.google = { suspended: !!g.suspended, archived: !!g.archived, isAdmin: !!(g.isAdmin || g.isDelegatedAdmin), orgUnitPath: g.orgUnitPath || '/' };
+        });
+      } catch (e) {
+        errors.push('Google: ' + e.message);
+      }
+    }
+    const items = Object.keys(people).map((k) => people[k]).sort((x, y) => String(x.name || x.email).localeCompare(String(y.name || y.email)));
+    return { items, errors, microsoft: ms, google: Entra.googleAdminAvailable() };
+  },
+
+  /** Accounts page: one person — Microsoft and Google status, whether the help desk may change them, recent actions. */
+  person(user, a) {
+    const email = String(a.email || '').trim().toLowerCase();
+    if (!/^[^\s@']+@[^\s@']+\.[^\s@']+$/.test(email)) throw new Error('Enter their email address.');
+    const out = { email, name: '', microsoft: null, google: null, protected: false, protectedReason: '', history: [] };
+    if (Entra.config().ready) {
+      const u = Entra.findUser(email);
+      if (u) {
+        const p = Entra.protection(u);
+        out.name = u.displayName;
+        out.microsoft = { id: u.id, upn: u.userPrincipalName, enabled: u.accountEnabled !== false, jobTitle: u.jobTitle || '', synced: !!u.onPremisesSyncEnabled };
+        if (p.protected) {
+          out.protected = true;
+          out.protectedReason = p.reason;
+        }
+      } else out.microsoft = { missing: true };
+    }
+    const ga = Entra.googleAdminUser(email);
+    if (ga.available) {
+      out.google = ga.exists ? { email: ga.email, suspended: !!ga.suspended, archived: !!ga.archived, isAdmin: !!ga.isAdmin } : { missing: true };
+      if (ga.exists) {
+        out.name = out.name || ga.name || '';
+        if (ga.isAdmin && !out.protected) {
+          out.protected = true;
+          out.protectedReason = 'Google admin account';
+        }
+      }
+    } else out.google = { unknown: true, error: ga.error };
+    const s = Settings.get();
+    const listed = (s.bootstrapAdmins || []).concat(s.msProtected || []).map((x) => String(x).toLowerCase());
+    if (!out.protected && listed.indexOf(email) >= 0) {
+      out.protected = true;
+      out.protectedReason = 'on the protected list';
+    }
+    const keys = [email, out.microsoft && out.microsoft.upn, out.google && out.google.email].filter(Boolean).map((x) => String(x).toLowerCase());
+    const tickets = {};
+    Db.table('Tickets').all().forEach((t) => (tickets[t.id] = t));
+    out.history = Db.table('Events')
+      .all()
+      .filter((e) => /^(ms_|google_|account_)/.test(e.type) && keys.some((k) => JSON.stringify(e.data || {}).toLowerCase().indexOf('"' + k + '"') >= 0))
+      .reverse()
+      .slice(0, 25)
+      .map((e) => ({ at: e.at, actor: e.actor || '', actorName: e.actor ? Users.displayName(e.actor) : 'System', type: e.type, data: e.data || {}, ticketId: e.ticketId || null, ticketRef: tickets[e.ticketId] ? Settings.ref(e.ticketId) : '', subject: tickets[e.ticketId] ? tickets[e.ticketId].subject : '' }));
     return out;
   },
 
@@ -782,7 +878,7 @@ const Entra = {
         signOutError = e.message;
       }
     }
-    if (ticket) Tickets.logEvent(ticket.id, user.email, 'ms_password_reset', { upn: u.userPrincipalName, forceChange, signedOut });
+    Tickets.logEvent(ticket ? ticket.id : null, user.email, 'ms_password_reset', { upn: u.userPrincipalName, forceChange, signedOut });
     const out = { upn: u.userPrincipalName, displayName: u.displayName, forceChange, signedOut, signOutError };
     if (a.passwordLink !== false && PwPush.config().enabled) {
       try {
@@ -907,7 +1003,7 @@ const Entra = {
         out.tapError = /policy|not enabled|disabled/i.test(e.graph || '') ? 'Temporary Access Pass is turned off for your organization (Entra → Authentication methods → Policies → Temporary Access Pass).' : e.message;
       }
     }
-    if (ticket) Tickets.logEvent(ticket.id, user.email, 'ms_mfa_reset', { upn: u.userPrincipalName, removed: out.removed, failed: errors.length, signedOut, tap: !!(out.link || out.password) });
+    Tickets.logEvent(ticket ? ticket.id : null, user.email, 'ms_mfa_reset', { upn: u.userPrincipalName, removed: out.removed, failed: errors.length, signedOut, tap: !!(out.link || out.password) });
     return out;
   },
 

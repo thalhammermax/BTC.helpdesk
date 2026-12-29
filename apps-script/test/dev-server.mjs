@@ -47,7 +47,7 @@ hd.ctx.UrlFetchApp = {
     const dir = [
             { id: 'd2', displayName: 'Ari Katz', surname: 'Katz', userPrincipalName: 'ari.katz@beth-tikvah.org', jobTitle: 'Board member', accountEnabled: true, createdDateTime: '2021-02-01T12:00:00Z' },
     ];
-    if ((m = path.match(/\$search="displayName:([^"]+)" AND "displayName:([^"]+)"/))) return ok(200, { value: dir.filter((u) => u.displayName.includes(m[1]) && u.displayName.includes(m[2])) });
+    if (/\$search=/.test(path)) { const w = [...path.matchAll(/"displayName:([^"]+)"/g)].map((x) => x[1].toLowerCase()); return ok(200, { value: dir.filter((u) => w.every((x) => u.displayName.toLowerCase().includes(x))) }); }
     if (/otherMails\/any/.test(path)) return ok(200, { value: [] });
     if ((m = path.match(/surname eq '([^']+)'/))) return ok(200, { value: dir.filter((u) => u.surname === m[1]) });
     if ((m = path.match(/^\/users\/(d\d)\?/))) return ok(200, dir.find((u) => u.id === m[1]));

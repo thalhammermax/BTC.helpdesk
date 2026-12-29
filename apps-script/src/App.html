@@ -250,6 +250,10 @@
       nav += item('tickets', { view: 'overdue' }, 'Overdue', tv === 'overdue');
       nav += item('tickets', { view: 'all' }, 'All tickets', tv === 'all');
       nav += item('new', {}, '+ New ticket', r.page === 'new');
+      if (S.boot.entra && (S.boot.entra.ready || S.boot.entra.googleAdmin)) {
+        nav += '<div class="nav-section">People</div>';
+        nav += item('accounts', {}, 'Accounts & sign-in', r.page === 'accounts');
+      }
       nav += '<div class="nav-section">My requests</div>';
       nav += item('tickets', { view: 'requested' }, 'My tickets', tv === 'requested');
     } else {
@@ -1640,6 +1644,13 @@
   }
 
   /** Entra password reset: new temporary password → Password Pusher link → reply. */
+  /** SSO dialogs work on a ticket (d.ticket) or from the Accounts page (d.refresh, no ticket). */
+  const tid = (d) => (d && d.ticket ? d.ticket.id : null);
+  function afterSso(main, d) {
+    if (d && d.refresh) return d.refresh();
+    if (tid(d)) call('getTicket', { id: tid(d) }).then((nd) => redrawKeepDraft(main, nd));
+  }
+
   function resetPasswordModal(main, d, email) {
     const P = S.boot.pwpush;
     const form = modal(
@@ -1653,7 +1664,7 @@
       async (f) => {
         if (!confirm('Reset the Microsoft password for ' + f.email.value.trim() + '? Their current password stops working right away.')) throw new Error('Cancelled — nothing was changed.');
         const out = await call('entraResetPassword', {
-          ticketId: d.ticket.id,
+          ticketId: tid(d),
           email: f.email.value.trim(),
           forceChange: f.forceChange.checked,
           signOut: f.signOut.checked,
@@ -1713,9 +1724,9 @@
       '<div><strong>' + esc(out.displayName) + '</strong><br><span class="kw">' + esc(out.upn) + '</span></div>' + (o.summaryHtml || '') + secret +
         (out.linkError ? '<div class="hint overdue">Couldn’t make a password link: ' + esc(out.linkError) + '</div>' : '') +
         (out.signedOut ? '<div class="hint">Signed out of all sessions.</div>' : '') + (out.signOutError ? '<div class="hint overdue">Couldn’t sign them out: ' + esc(out.signOutError) + '</div>' : '') +
-        '<label class="check"><input type="checkbox" name="toReply" checked> Add the details to my reply</label>',
+        (tid(d) ? '<label class="check"><input type="checkbox" name="toReply" checked> Add the details to my reply</label>' : '<label class="field">Message to send them<div class="row" style="flex-wrap:nowrap;align-items:flex-start"><textarea readonly rows="5" style="flex:1">' + esc(o.reply(out)) + '</textarea><button type="button" class="btn sm" data-copy="' + esc(o.reply(out)) + '">Copy</button></div></label>'),
       async (f) => {
-        if (!f.toReply.checked) return;
+        if (!f.toReply || !f.toReply.checked) return;
         const ta = $('#composer textarea', main);
         const text = o.reply(out);
         if (ta) {
@@ -1736,7 +1747,7 @@
           }
         }),
     );
-    call('getTicket', { id: d.ticket.id }).then((nd) => redrawKeepDraft(main, nd));
+    afterSso(main, d);
   }
 
   /** 🔐 SSO ▾ — Microsoft password and MFA resets. */
@@ -1795,11 +1806,11 @@
         if (found && found.protected) throw new Error('This account is protected: ' + found.protectedReason + '.');
         const who = f.email.value.trim();
         if (!confirm('Sign ' + who + ' out of ' + [ms ? 'Microsoft' : '', gg ? 'Google' : ''].filter(Boolean).join(' and ') + ' on every device?')) throw new Error('Cancelled — nothing was changed.');
-        const out = await call('entraSignOut', { ticketId: d.ticket.id, email: who, microsoft: ms, google: gg });
+        const out = await call('entraSignOut', { ticketId: tid(d), email: who, microsoft: ms, google: gg });
         const what = [out.microsoft ? 'Microsoft' : '', out.google ? 'Google' : ''].filter(Boolean).join(' and ');
         toast('Signed ' + who + ' out of ' + what);
         if (out.errors.length) setTimeout(() => modal('Signed out of ' + what + ' only', '<p class="overdue" style="margin:0">' + out.errors.map(esc).join('<br><br>') + '</p>', null), 0);
-        redrawKeepDraft(main, await call('getTicket', { id: d.ticket.id }));
+        afterSso(main, d);
       },
       'Sign out',
     );
@@ -1846,8 +1857,9 @@
       $('.error', form).hidden = true;
       const done = busy(btn);
       try {
-        const p = await call(method, Object.assign({ ticketId: d.ticket.id, email }, args));
+        const p = await call(method, Object.assign({ ticketId: tid(d), email }, args));
         toast(okText);
+        if (d.refresh) d.refresh();
         if (p && p.groups) draw(p);
         else load();
       } catch (e) {
@@ -1888,7 +1900,7 @@
     };
     const load = async () => {
       try {
-        draw(await call('googleProfile', { ticketId: d.ticket.id, email }));
+        draw(await call('googleProfile', { ticketId: tid(d), email }));
       } catch (e) {
         box.innerHTML = '';
         err(e);
@@ -1916,7 +1928,7 @@
         if (found.methods.some((m) => m.removable) && !ids.length && !f.tap.checked) throw new Error('Tick at least one method to remove.');
         if (!confirm('Reset sign-in methods for ' + found.upn + '?')) throw new Error('Cancelled — nothing was changed.');
         const out = await call('entraResetMfa', {
-          ticketId: d.ticket.id,
+          ticketId: tid(d),
           email: f.email.value.trim(),
           methodIds: ids,
           signOut: f.signOut.checked,
@@ -3304,6 +3316,130 @@
   }
 
   /** Admin: everything that happened, across all tickets. */
+  /** Accounts & sign-in: find anyone and use the SSO tools without a ticket. Actions go to the Activity log. */
+  PAGES.accounts = async (main, r, current) => {
+    const E = S.boot.entra || {};
+    if (!isAgent() || !(E.ready || E.googleAdmin)) {
+      main.innerHTML = '<div class="empty">Accounts aren’t available.</div>';
+      return;
+    }
+    const q = String(r.q || '');
+    main.innerHTML =
+      '<div class="topline"><h1>Accounts &amp; sign-in</h1></div>' +
+      '<p class="muted">Look someone up and reset their password or MFA, sign them out, reactivate them, or change their Google groups and OU — no ticket needed. Every action is recorded in the Activity log. Working on a ticket? Use the SSO menu there instead, so it’s noted on the ticket too.</p>' +
+      '<form class="acc-search" id="acc-f" role="search"><input name="q" type="search" value="' + esc(q) + '" placeholder="Name or email address" aria-label="Name or email address" autocomplete="off" spellcheck="false"><button class="btn primary">Search</button></form>' +
+      '<div id="acc-person"></div><div id="acc-results"></div>';
+    $('#acc-f').onsubmit = (e) => {
+      e.preventDefault();
+      const v = e.target.q.value.trim();
+      if (!v) return;
+      go('accounts', /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? { q: v, email: v.toLowerCase() } : { q: v });
+    };
+    if (!r.email) $('#acc-f [name=q]').focus();
+
+    const statusLine = (ok, text) => '<div class="acct-line"><span class="acct-dot ' + (ok === null ? '' : ok ? 'ok' : 'bad') + '"></span><span>' + text + '</span></div>';
+    const showPerson = async () => {
+      const box = $('#acc-person');
+      box.innerHTML = '<div class="card acc-card"><p class="muted" style="margin:0">⏳ Looking up ' + esc(r.email) + '…</p></div>';
+      let p;
+      try {
+        p = await call('accountPerson', { email: r.email });
+      } catch (e) {
+        if (current()) box.innerHTML = '<div class="card acc-card"><p class="overdue" style="margin:0">' + esc(e.message || e) + '</p></div>';
+        return;
+      }
+      if (!current()) return;
+      const m = p.microsoft;
+      const g = p.google;
+      const hasMs = !!(m && !m.missing);
+      const hasG = !!(g && !g.missing && !g.unknown);
+      const lock = p.protected;
+      const msBlocked = hasMs && !m.enabled;
+      const gSusp = hasG && g.suspended && !g.archived;
+      const btn = (act, text, on, title) => '<button type="button" class="btn sm" data-acc="' + act + '"' + (on ? '' : ' disabled') + (title ? ' title="' + esc(title) + '"' : '') + '>' + text + '</button>';
+      box.innerHTML =
+        '<div class="card acc-card">' +
+        '<div class="acc-head"><div style="min-width:0"><h2 style="margin:0">' + esc(p.name || p.email) + '</h2><div class="muted small" style="overflow-wrap:anywhere">' + esc(p.email) + (hasMs && m.jobTitle ? ' · ' + esc(m.jobTitle) : '') + '</div></div>' +
+        (hasMs ? '<a class="btn sm" target="_blank" rel="noopener" href="https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserProfileMenuBlade/~/overview/userId/' + encodeURIComponent(m.id) + '">Open in Entra ↗</a>' : '') + '</div>' +
+        (lock ? '<p class="small overdue" style="margin:10px 0 0">🛡 Protected (' + esc(p.protectedReason) + '): view only. The help desk won’t change this account.</p>' : '') +
+        '<div class="acc-status">' +
+        (m ? (hasMs ? statusLine(m.enabled, '<strong>Microsoft</strong> · ' + (m.enabled ? 'sign-in on' : 'sign-in blocked') + (m.synced ? ' · synced from on-premises AD' : '')) : statusLine(null, '<strong>Microsoft</strong> · <span class="muted">no account</span>')) : '') +
+        (g ? (g.unknown ? statusLine(null, '<strong>Google</strong> · <span class="muted">can’t check (' + esc(g.error) + ')</span>') : hasG ? statusLine(!g.suspended && !g.archived, '<strong>Google</strong> · ' + (g.archived ? 'archived' : g.suspended ? 'suspended' : 'active') + (g.isAdmin ? ' · Google admin' : '')) : statusLine(null, '<strong>Google</strong> · <span class="muted">no account</span>')) : '') +
+        '</div>' +
+        '<div class="acc-actions">' +
+        (E.ready ? btn('password', '🔁 Reset password…', hasMs && !lock) + btn('mfa', '📱 Reset MFA…', hasMs && !lock) : '') +
+        btn('signout', '🍪 Sign out everywhere…', (hasMs || hasG) && !lock) +
+        (E.googleAdmin ? btn('google', '👥 Google groups & OU…', hasG) : '') +
+        ((msBlocked || gSusp) && !lock ? '<button type="button" class="btn primary sm" data-acc="react">Reactivate' + (msBlocked && gSusp ? ' in both' : msBlocked ? ' Microsoft sign-in' : ' in Google') + '</button>' : '') +
+        '</div>' +
+        '<h3 style="margin:18px 0 6px">Recent account actions</h3>' +
+        (p.history.length
+          ? '<div class="acc-history">' + p.history.map((e) => '<div class="act-row"><div class="act-when muted small">' + esc(when(e.at)) + '</div><div class="act-what"><strong>' + esc(e.actorName) + '</strong> ' + esc(eventText(e)) + '</div><div class="act-ticket small">' + (e.ticketId ? link('ticket', { id: Number(e.ticketId) }, esc(ref(e.ticketId, e.ticketRef))) + ' <span class="muted">' + esc(e.subject) + '</span>' : '<span class="muted">no ticket</span>') + '</div></div>').join('') + '</div>'
+          : '<p class="muted small" style="margin:0">None recorded.</p>') +
+        '</div>';
+      const d = { ticket: null, refresh: () => current() && go('accounts', routeToParams(r), true) };
+      box.querySelectorAll('[data-acc]').forEach(
+        (b) =>
+          (b.onclick = async () => {
+            const a = b.dataset.acc;
+            if (a === 'password') resetPasswordModal(main, d, hasMs ? m.upn : p.email);
+            else if (a === 'mfa') resetMfaModal(main, d, hasMs ? m.upn : p.email);
+            else if (a === 'signout') signOutModal(main, d, hasMs ? m.upn : p.email);
+            else if (a === 'google') googleModal(main, d, g.email);
+            else if (a === 'react') {
+              if (!confirm('Reactivate ' + p.email + '?' + (msBlocked ? '\n• Turn Microsoft sign-in back on' : '') + (gSusp ? '\n• Unsuspend in Google Workspace' : ''))) return;
+              const done = busy(b, 'Reactivating…');
+              try {
+                await call('entraReactivate', { email: hasMs ? m.upn : g.email, microsoft: msBlocked, google: gSusp });
+                toast('Reactivated ' + p.email);
+                d.refresh();
+              } catch (err) {
+                fail(err);
+                done();
+              }
+            }
+          }),
+      );
+    };
+
+    if (r.email) showPerson();
+    if (q && !(r.email && /@/.test(q))) {
+      const res = $('#acc-results');
+      res.innerHTML = '<p class="muted">⏳ Searching…</p>';
+      let out;
+      try {
+        out = await call('accountSearch', { q });
+      } catch (e) {
+        if (current()) res.innerHTML = '<p class="overdue">' + esc(e.message || e) + '</p>';
+        return;
+      }
+      if (!current()) return;
+      const pill = (on, text, bad) => (on ? '<span class="pill' + (bad ? ' pill-bad' : '') + '">' + text + '</span>' : '');
+      res.innerHTML =
+        (r.email ? '<h3 style="margin:18px 0 6px">Other matches for “' + esc(q) + '”</h3>' : '') +
+        (out.errors.length ? '<p class="small overdue">' + out.errors.map(esc).join('<br>') + '</p>' : '') +
+        (out.items.length
+          ? '<div class="card acc-list">' +
+            out.items
+              .map(
+                (x) =>
+                  '<a class="acc-row' + (x.email === r.email ? ' active' : '') + '" href="#" data-email="' + esc(x.email) + '"><div style="min-width:0"><strong>' + esc(x.name || x.email) + '</strong><div class="muted small" style="overflow-wrap:anywhere">' + esc(x.email) + (x.microsoft && x.microsoft.jobTitle ? ' · ' + esc(x.microsoft.jobTitle) : '') + '</div></div><div class="acc-pills">' +
+                  pill(x.microsoft, 'Microsoft') + pill(x.microsoft && !x.microsoft.enabled, 'blocked', true) + pill(x.google, 'Google') + pill(x.google && x.google.suspended, 'suspended', true) + pill(x.google && x.google.isAdmin, '🛡 admin') +
+                  '</div></a>',
+              )
+              .join('') +
+            '</div>'
+          : '<div class="empty">No one found for “' + esc(q) + '”.</div>');
+      res.querySelectorAll('[data-email]').forEach(
+        (a) =>
+          (a.onclick = (e) => {
+            e.preventDefault();
+            go('accounts', { q, email: a.dataset.email });
+          }),
+      );
+    }
+  };
+
   PAGES['admin-activity'] = async (main, r, current) => {
     const f = { kind: r.kind || '', actor: r.actor || '', q: r.q || '', from: r.from || '', to: r.to || '' };
     let out = await call('activityLog', Object.assign({ limit: 100 }, f));

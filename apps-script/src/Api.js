@@ -29,6 +29,8 @@ const Api = {
     googleMoveOU: 'staff',
     entraReactivate: 'staff',
     entraSignOut: 'staff',
+    accountSearch: 'staff',
+    accountPerson: 'staff',
     entraLink: 'staff',
     entraUnlink: 'staff',
     entraResetPassword: 'staff',
@@ -749,6 +751,12 @@ const Api = {
     },
     entraSignOut(user, a) {
       return Entra.signOut(user, a);
+    },
+    accountSearch(user, a) {
+      return Entra.search(user, a);
+    },
+    accountPerson(user, a) {
+      return Entra.person(user, a);
     },
     entraMatches(user, a) {
       return Entra.matches(user, a);

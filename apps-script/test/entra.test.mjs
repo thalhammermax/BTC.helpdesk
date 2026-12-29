@@ -39,10 +39,11 @@ function setup({ configure = true } = {}) {
       const path = decodeURIComponent(url.replace('https://graph.microsoft.com/v1.0', ''));
       const body = opts.payload ? JSON.parse(opts.payload) : null;
       let m;
-      if ((m = path.match(/^\/users\?.*\$search="displayName:([^"]+)" AND "displayName:([^"]+)"/))) {
+      if (/^\/users\?.*\$search=/.test(path)) {
         assert.equal(opts.headers.ConsistencyLevel, 'eventual');
+        const words = [...path.matchAll(/"displayName:([^"]+)"/g)].map((x) => x[1]);
         const has = (u, w) => String(u.displayName || '').toLowerCase().indexOf(w.toLowerCase()) >= 0;
-        return res(200, { value: g.users.filter((u) => has(u, m[1]) && has(u, m[2])) });
+        return res(200, { value: g.users.filter((u) => words.every((w) => has(u, w))) });
       }
       if ((m = path.match(/^\/users\?.*otherMails\/any\(x:x eq '([^']+)'\)/))) return res(200, { value: g.users.filter((u) => (u.otherMails || []).indexOf(m[1]) >= 0) });
       if ((m = path.match(/^\/users\?.*surname eq '([^']+)'/))) return res(200, { value: g.users.filter((u) => u.surname === m[1]) });
@@ -676,4 +677,62 @@ test('sign out everywhere: Microsoft sessions and Google cookies, with the reset
   // requesters can't
   hd.as(VP);
   assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org', microsoft: true }));
+});
+
+test('Accounts page: search people across Microsoft and Google, see one person, act without a ticket (logged)', () => {
+  const { hd, g, t } = setup();
+  g.users.splice(0, g.users.length);
+  g.users.push(
+    { id: 'u91', displayName: 'Noa Katz', surname: 'Katz', userPrincipalName: 'noa.katz@beth-tikvah.org', accountEnabled: false, jobTitle: 'Teacher', otherMails: [] },
+    { id: 'uadmin', displayName: 'Boss Katz', surname: 'Katz', userPrincipalName: 'boss@beth-tikvah.org', accountEnabled: true, otherMails: [] }
+  );
+  const gusers = {
+    'noa.katz@beth-tikvah.org': { primaryEmail: 'noa.katz@beth-tikvah.org', name: { fullName: 'Noa Katz', familyName: 'Katz' }, suspended: true, orgUnitPath: '/Staff' },
+    'gonly.katz@beth-tikvah.org': { primaryEmail: 'gonly.katz@beth-tikvah.org', name: { fullName: 'Gil Katz', familyName: 'Katz' } },
+  };
+  const signedOut = [];
+  hd.ctx.AdminDirectory = {
+    Users: {
+      list: (o) => ({ users: Object.values(gusers).filter((u) => !o.query || JSON.stringify(u).toLowerCase().includes(String(o.query).replace(/^email:|'/g, '').toLowerCase())) }),
+      get: (e) => {
+        if (!gusers[e]) throw new Error('Resource Not Found: userKey');
+        return gusers[e];
+      },
+      update: (b, e) => Object.assign(gusers[e], b),
+      signOut: (e) => signedOut.push(e),
+    },
+  };
+  hd.g('Entra._gaAvail = null');
+
+  const s = hd.api('accountSearch', { q: 'Katz' });
+  const emails = s.items.map((x) => x.email);
+  assert.ok(emails.includes('noa.katz@beth-tikvah.org') && emails.includes('gonly.katz@beth-tikvah.org'), JSON.stringify(emails));
+  const noa = s.items.find((x) => x.email === 'noa.katz@beth-tikvah.org');
+  assert.equal(noa.microsoft.enabled, false);
+  assert.equal(noa.google.suspended, true);
+  assert.throws(() => hd.api('accountSearch', { q: 'K' }), /at least 2/);
+
+  const p = hd.api('accountPerson', { email: 'noa.katz@beth-tikvah.org' });
+  assert.equal(p.name, 'Noa Katz');
+  assert.equal(p.microsoft.enabled, false);
+  assert.equal(p.google.suspended, true);
+  assert.equal(p.protected, false);
+  assert.equal(hd.api('accountPerson', { email: 'boss@beth-tikvah.org' }).protected, true);
+  assert.equal(hd.api('accountPerson', { email: 'gonly.katz@beth-tikvah.org' }).microsoft.missing, true);
+
+  // act without a ticket: still recorded, shows in the Activity log and the person's history
+  hd.api('entraReactivate', { email: 'noa.katz@beth-tikvah.org', microsoft: true, google: true });
+  hd.api('entraSignOut', { email: 'noa.katz@beth-tikvah.org', microsoft: true, google: true });
+  assert.equal(JSON.stringify(signedOut), JSON.stringify(['noa.katz@beth-tikvah.org']));
+  const h = hd.api('accountPerson', { email: 'noa.katz@beth-tikvah.org' }).history;
+  assert.equal(JSON.stringify(h.map((e) => [e.type, e.ticketId])), JSON.stringify([['account_signed_out', null], ['account_reactivated', null]]));
+  hd.as(ADMIN);
+  const log = hd.api('activityLog', { kind: 'accounts' });
+  assert.ok(log.items.some((e) => e.type === 'account_signed_out' && !e.ticketId));
+  assert.equal(hd.api('getTicket', { id: t.id }).events.filter((e) => /^account_/.test(e.type)).length, 0, 'not put on an unrelated ticket');
+
+  // requesters can't use it
+  hd.as(VP);
+  assert.throws(() => hd.api('accountSearch', { q: 'Katz' }));
+  assert.throws(() => hd.api('accountPerson', { email: 'noa.katz@beth-tikvah.org' }));
 });
