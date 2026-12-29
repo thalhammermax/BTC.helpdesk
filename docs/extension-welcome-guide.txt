@@ -1,0 +1,49 @@
+Subject: New: get tech help in two clicks, right from Chrome
+
+Hi everyone,
+
+Getting help from the Beth Tikvah Technology Help Desk just got easier. There's a new help desk button in Chrome that lets you report a problem, attach a screenshot, and check on your requests without leaving the page you're on.
+
+WHERE TO FIND IT
+
+Look for the blue headset icon at the top right of Chrome, next to the address bar. It's been added for you automatically, so there's nothing to install.
+
+Don't see it? Make sure you're signed in to Chrome with your @beth-tikvah.org account (click your profile picture at the top right of Chrome). It can take up to an hour to appear the first time. Restarting Chrome usually speeds things up.
+
+FIRST TIME: SIGN IN
+
+The first time you click the icon, it may ask you to sign in. Click "Open the help desk to sign in", sign in with your @beth-tikvah.org account, then click the icon again. You only need to do this once.
+
+ASK FOR HELP
+
+1. Click the headset icon.
+2. On the "New ticket" tab, fill in:
+   • Subject: a short summary, like "Printer in the office won't print"
+   • Description: what happened, and what you expected to happen
+   • Priority: leave it on Normal unless it's stopping your work
+   • Category: pick the closest match
+3. Click "Submit ticket".
+
+That's it. You'll get an email confirming your request, and every reply from the help desk will come by email too. You can answer just by replying to the email.
+
+TIPS FOR FASTER HELP
+
+• Report a problem with the page you're on. If a website isn't working, open the help desk from that page. "Include this page's address" is ticked for you, so we'll know exactly which page you mean.
+• Show us what you see. Tick "Attach a screenshot of this tab" to send a picture of the page with your request. Before you tick it, check that nothing private is showing on the screen.
+• Use the right-click shortcut. Right-click anywhere on a page and choose "Report a problem with this page". Or highlight an error message, right-click, and choose "Create help desk ticket from…" to start a ticket with that text already filled in.
+
+KEEP TRACK OF YOUR REQUESTS
+
+• Click the "My tickets" tab to see all your requests and where they stand. Click any of them to open it.
+• A number on the headset icon means one of your requests has an update you haven't seen yet.
+• Chrome will pop up a notification when we've replied and are waiting on you, or when your request has been resolved.
+
+GOOD TO KNOW
+
+• You can still email helpdesk@beth-tikvah.org, or use the help desk website ("Open" at the top of the help desk window). Use whichever is easiest.
+• The extension only sends what you choose to submit. It doesn't watch or record your browsing.
+
+Questions, or something not working? Email helpdesk@beth-tikvah.org.
+
+Thank you,
+Beth Tikvah Technology Help Desk
