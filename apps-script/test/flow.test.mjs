@@ -27,7 +27,7 @@ test('setup creates sheets, triggers, seed data and admin', () => {
   hd.ctx.setup();
   hd.ctx.setup(); // idempotent
   const names = hd.spreadsheet().getSheets().map((s) => s.getName());
-  assert.deepEqual(names.sort(), ['Canned', 'Categories', 'Events', 'MailLog', 'Messages', 'RequestTypes', 'Rules', 'Tasks', 'Teams', 'Tickets', 'Users']);
+  assert.deepEqual(names.sort(), ['Automations', 'Canned', 'Categories', 'Events', 'MailLog', 'Messages', 'RequestTypes', 'Rules', 'Tasks', 'Teams', 'Tickets', 'Users']);
   assert.deepEqual(hd.triggers.map((t) => t.getHandlerFunction()).sort(), ['hourlyMaintenance', 'processInbox']);
   hd.as(ADMIN);
   assert.equal(hd.api('me').isAdmin, true);
@@ -758,4 +758,65 @@ test('automations page: status counts what the next run would do, without doing 
   const s = hd.api('getSettings');
   assert.equal(JSON.stringify([s.pendingReminderDays, s.pendingResolveDays, s.autoCloseDays]), JSON.stringify([7, 0, 14]));
   assert.ok(s.pendingDefaultMessage.includes('{resolve_days}'));
+});
+
+test('custom automations: build, preview, run once per quiet spell, actions, validation', () => {
+  const hd = fresh();
+  hd.as(AGENT2);
+  const urgent = hd.api('createTicket', { subject: 'Server down', description: 'help', requesterEmail: BOB, priority: 'URGENT' });
+  const normal = hd.api('createTicket', { subject: 'Printer', description: 'jam', requesterEmail: ANA });
+  const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
+  hd.g("Db.table('Tickets').update(" + urgent.id + ", { updatedAt: '" + ago(3) + "', assigneeEmail: '', status: 'NEW' })");
+  hd.g("Db.table('Tickets').update(" + normal.id + ", { updatedAt: '" + ago(3) + "', assigneeEmail: '', status: 'NEW' })");
+  const rule = {
+    name: 'Chase unassigned urgent',
+    conditions: { status: ['NEW', 'OPEN'], priority: ['URGENT'], assigned: 'no' },
+    wait: 2, waitFrom: 'activity',
+    actions: [{ type: 'assign', value: AGENT2 }, { type: 'tags', value: 'escalated' }, { type: 'note', value: 'Auto-assigned: {subject} was unassigned for 2 hours.' }, { type: 'reply', value: 'Hi {name}, we are on {ticket}.' }],
+  };
+  assert.throws(() => hd.api('saveAutomation', rule), /administrators/);
+  hd.as(ADMIN);
+  assert.throws(() => hd.api('saveAutomation', Object.assign({}, rule, { name: '' })), /name/);
+  assert.throws(() => hd.api('saveAutomation', Object.assign({}, rule, { actions: [] })), /at least one action/);
+  assert.throws(() => hd.api('saveAutomation', Object.assign({}, rule, { actions: [{ type: 'assign', value: BOB }] })), /agents/);
+  assert.throws(() => hd.api('saveAutomation', Object.assign({}, rule, { actions: [{ type: 'reply', value: ' ' }] })), /message/);
+  const p = hd.api('previewAutomation', rule);
+  assert.equal(p.count, 1);
+  assert.equal(p.tickets[0].id, urgent.id);
+  const saved = hd.api('saveAutomation', rule);
+  assert.equal(hd.api('adminAutomations').rules.length, 1);
+
+  const n = hd.gmail.sent.length;
+  assert.equal(hd.ctx.hourlyMaintenance().automations, 1);
+  const d = hd.api('getTicket', { id: urgent.id });
+  assert.equal(d.ticket.assigneeEmail, AGENT2);
+  assert.ok(d.ticket.tags.includes('escalated'));
+  assert.ok(d.messages.some((m) => m.internal && /Server down was unassigned/.test(m.body)));
+  assert.ok(d.events.some((e) => e.type === 'automation' && e.data.name === 'Chase unassigned urgent'));
+  assert.ok(hd.gmail.sent.slice(n).some((s) => (s.parsed.headers.to || '').includes(BOB) && /Hi Bob, we are on BTC-/.test(s.parsed.text)));
+  assert.equal(hd.api('getTicket', { id: normal.id }).ticket.assigneeEmail || '', '');
+
+  // runs once per quiet spell: a rule that only adds a note would otherwise repeat every hour
+  hd.api('saveAutomation', { name: 'Nudge', conditions: { status: ['OPEN'] }, wait: 1, actions: [{ type: 'notify', value: 'Still open: {subject}' }] });
+  hd.g("Db.table('Tickets').update(" + urgent.id + ", { updatedAt: '" + ago(2) + "' })");
+  const r1 = hd.ctx.hourlyMaintenance().automations;
+  assert.equal(r1, 1, 'Nudge fires on the urgent ticket (now Open)');
+  assert.equal(hd.ctx.hourlyMaintenance().automations, 0, 'and not again until something happens');
+  hd.as(AGENT2);
+  // pretend the last run was 4 hours ago, then the agent added a note 2 hours ago
+  const fired = hd.g('Tickets.get(' + urgent.id + ').autoFired');
+  Object.keys(fired).forEach((k) => (fired[k] = ago(4)));
+  hd.g("Db.table('Tickets').update(" + urgent.id + ", { autoFired: " + JSON.stringify(fired) + " })");
+  hd.api('reply', { ticketId: urgent.id, body: 'looking', internal: true });
+  hd.g("Db.table('Tickets').update(" + urgent.id + ", { updatedAt: '" + ago(2) + "' })");
+  assert.equal(hd.ctx.hourlyMaintenance().automations, 1, 'activity starts a new quiet spell');
+
+  // off, then deleted
+  hd.as(ADMIN);
+  const nudge = hd.api('adminAutomations').rules.find((r) => r.name === 'Nudge');
+  hd.api('saveAutomation', Object.assign({}, nudge, { enabled: false }));
+  hd.g("Db.table('Tickets').update(" + urgent.id + ", { updatedAt: '" + ago(5) + "' })");
+  assert.equal(hd.ctx.hourlyMaintenance().automations, 0);
+  hd.api('deleteAutomation', { id: saved.id });
+  assert.equal(hd.api('adminAutomations').rules.length, 1);
 });

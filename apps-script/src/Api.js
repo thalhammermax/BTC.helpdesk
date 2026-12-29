@@ -69,6 +69,10 @@ const Api = {
     testRules: 'admin',
     getSettings: 'admin',
     automationStatus: 'admin',
+    adminAutomations: 'admin',
+    saveAutomation: 'admin',
+    deleteAutomation: 'admin',
+    previewAutomation: 'admin',
     saveSettings: 'admin',
     mailLog: 'admin',
     activityLog: 'admin',
@@ -84,7 +88,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink', 'entraReactivate', 'entraSignOut', 'entraSetAppAccess', 'googleAddGroup', 'googleRemoveGroup', 'googleMoveOU'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink', 'entraReactivate', 'entraSignOut', 'entraSetAppAccess', 'saveAutomation', 'deleteAutomation', 'googleAddGroup', 'googleRemoveGroup', 'googleMoveOU'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -653,6 +657,18 @@ const Api = {
       };
     },
 
+    adminAutomations() {
+      return { rules: Automations.list(), types: Db.table('RequestTypes').all().map((t) => ({ id: t.id, name: t.name })) };
+    },
+    saveAutomation(user, a) {
+      return Automations.save(a);
+    },
+    deleteAutomation(user, a) {
+      return Automations.remove(a.id);
+    },
+    previewAutomation(user, a) {
+      return Automations.preview(a);
+    },
     automationStatus() {
       return Maintenance.status();
     },

@@ -642,6 +642,7 @@
       case 'google_group_added': return 'added ' + d.email + ' to the Google group ' + d.group;
       case 'google_group_removed': return 'removed ' + d.email + ' from the Google group ' + d.group;
       case 'google_ou_moved': return 'moved ' + d.email + ' from ' + d.from + ' to ' + d.to + ' in Google';
+      case 'automation': return 'ran the automation “' + d.name + '”' + (d.did && d.did.length ? ': ' + d.did.join(', ') : '');
       case 'pending_reminder': return 'asked the requester for an update (pending ' + d.days + ' days)';
       case 'auto_resolved': return 'resolved the ticket automatically (no reply ' + d.days + ' days after asking for an update)';
       case 'account_app_added': return 'gave ' + d.email + ' access to ' + d.app + (d.provisioned ? ' (account set up)' : '');
@@ -968,7 +969,7 @@
       async (f) => {
         await call('saveRule', {
           id: x.id,
-          name: f.name.value,
+          name: f.auName.value,
           keywords: f.keywords.value,
           excludeKeywords: f.excludeKeywords.value,
           matchField: f.matchField.value,
@@ -3504,9 +3505,154 @@
     }
   };
 
+  /** One line describing a custom automation: "When Pending, Urgent for 2 days without activity → set status Resolved, email…" */
+  function autoSummary(x, types) {
+    const c = x.conditions || {};
+    const names = (ids, list, key) => ids.map((id) => ((list || []).find((o) => String(o.id) === String(id)) || {})[key || 'name'] || '?').join(' or ');
+    const bits = [];
+    if (c.status && c.status.length) bits.push(c.status.map(label).join(' or '));
+    if (c.priority && c.priority.length) bits.push(c.priority.map(label).join(' or ') + ' priority');
+    if (c.categoryId && c.categoryId.length) bits.push('category ' + names(c.categoryId, S.boot.categories));
+    if (c.teamId && c.teamId.length) bits.push('team ' + names(c.teamId, S.boot.teams));
+    if (c.typeId && c.typeId.length) bits.push('request type ' + names(c.typeId, types));
+    if (c.assigned) bits.push(c.assigned === 'yes' ? 'assigned' : 'unassigned');
+    if (c.lastReplyBy) bits.push('last reply from ' + (c.lastReplyBy === 'AGENT' ? 'us' : 'the requester'));
+    if (c.tag) bits.push('tagged “' + c.tag + '”');
+    const w = Number(x.wait) || 0;
+    const span = w % 24 === 0 && w ? w / 24 + ' day' + (w === 24 ? '' : 's') : w + ' hour' + (w === 1 ? '' : 's');
+    const time = w ? (x.waitFrom === 'created' ? span + ' after it was created' : 'after ' + span + ' with no activity') : x.waitFrom === 'created' ? 'when created' : 'straight away';
+    const acts = (x.actions || []).map((a) => {
+      if (a.type === 'status') return 'set status ' + label(a.value);
+      if (a.type === 'priority') return 'set priority ' + label(a.value);
+      if (a.type === 'assign') return a.value ? 'assign to ' + ((S.boot.agents.find((g) => g.email === a.value) || {}).name || a.value) : 'unassign';
+      if (a.type === 'team') return 'move to team ' + names([a.value], S.boot.teams);
+      if (a.type === 'tags') return 'tag ' + a.value;
+      if (a.type === 'reply') return 'reply to the requester';
+      if (a.type === 'note') return 'add a note';
+      if (a.type === 'notify') return 'email the agent/team';
+      return a.type;
+    });
+    return 'When ' + (bits.length ? bits.join(', ') : 'any open ticket') + ', ' + time + ' → ' + acts.join(', ');
+  }
+
+  /** Editor for a custom automation (new when x is null). */
+  function automationEditor(x, types) {
+    x = x || { name: '', enabled: true, conditions: {}, wait: 48, waitFrom: 'activity', actions: [{ type: 'notify', value: '' }] };
+    const c = x.conditions || {};
+    const checks = (name, values, chosen) => '<div class="cu-checks">' + values.map((v) => '<label class="check"><input type="checkbox" name="' + name + '" value="' + esc(v.value) + '"' + ((chosen || []).indexOf(String(v.value)) >= 0 ? ' checked' : '') + '> ' + esc(v.label) + '</label>').join('') + '</div>';
+    const sel = (name, list, chosen) => '<select name="' + name + '"><option value="">Any</option>' + list.map((o) => '<option value="' + esc(o.value) + '"' + (String(chosen || '') === String(o.value) ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
+    const st = S.boot.statuses.map((v) => ({ value: v, label: label(v) }));
+    const pr = S.boot.priorities.map((v) => ({ value: v, label: label(v) }));
+    const cats = S.boot.categories.map((o) => ({ value: o.id, label: o.name }));
+    const teams = S.boot.teams.map((o) => ({ value: o.id, label: o.name }));
+    const tys = (types || []).map((o) => ({ value: o.id, label: o.name }));
+    const agents = S.boot.agents.map((a) => ({ value: a.email, label: a.name }));
+    const w = Number(x.wait) || 0;
+    const unit = w && w % 24 === 0 ? 24 : 1;
+    const ACTS = [
+      ['status', 'Set status'], ['priority', 'Set priority'], ['assign', 'Assign to'], ['team', 'Move to team'], ['tags', 'Add tags'],
+      ['reply', 'Reply to the requester (emailed)'], ['note', 'Add an internal note'], ['notify', 'Email the assigned agent (or team)'],
+    ];
+    const actionValue = (a) => {
+      const v = a.value || '';
+      if (a.type === 'status') return '<select data-av>' + st.map((o) => '<option value="' + o.value + '"' + (v === o.value ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
+      if (a.type === 'priority') return '<select data-av>' + pr.map((o) => '<option value="' + o.value + '"' + (v === o.value ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
+      if (a.type === 'assign') return '<select data-av><option value="">Nobody (unassign)</option>' + agents.map((o) => '<option value="' + esc(o.value) + '"' + (v === o.value ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
+      if (a.type === 'team') return '<select data-av>' + teams.map((o) => '<option value="' + esc(o.value) + '"' + (String(v) === String(o.value) ? ' selected' : '') + '>' + esc(o.label) + '</option>').join('') + '</select>';
+      if (a.type === 'tags') return '<input data-av value="' + esc(v) + '" placeholder="e.g. follow-up, stale">';
+      return '<textarea data-av rows="4" placeholder="' + (a.type === 'reply' ? 'Hi {name}, …' : a.type === 'note' ? 'Note for the team…' : 'What should the agent know or do?') + '">' + esc(v) + '</textarea>';
+    };
+    const actionRow = (a) =>
+      '<div class="cu-act"><div class="row" style="flex-wrap:nowrap;gap:6px"><select data-at style="flex:1">' + ACTS.map(([k, l]) => '<option value="' + k + '"' + (a.type === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select><button type="button" class="btn sm" data-ax title="Remove this action">✕</button></div><div class="cu-av">' + actionValue(a) + '</div></div>';
+    const form = modal(
+      x.id ? 'Edit automation' : 'New automation',
+      '<label class="field">Name<input name="auName" value="' + esc(x.name) + '" placeholder="e.g. Chase urgent tickets nobody has picked up"></label>' +
+        '<h3 class="cu-h">When a ticket…</h3>' +
+        '<div class="small muted" style="margin-bottom:4px">Status (none ticked = any status except Closed)</div>' + checks('status', st, c.status) +
+        '<div class="small muted" style="margin:8px 0 4px">Priority (none ticked = any)</div>' + checks('priority', pr, c.priority) +
+        '<div class="grid2"><label class="field">Category' + sel('categoryId', cats, (c.categoryId || [])[0]) + '</label><label class="field">Team' + sel('teamId', teams, (c.teamId || [])[0]) + '</label></div>' +
+        '<div class="grid2"><label class="field">Request type' + sel('typeId', tys, (c.typeId || [])[0]) + '</label><label class="field">Assigned' + sel('assigned', [{ value: 'yes', label: 'Assigned to someone' }, { value: 'no', label: 'Unassigned' }], c.assigned) + '</label></div>' +
+        '<div class="grid2"><label class="field">Last reply from' + sel('lastReplyBy', [{ value: 'REQUESTER', label: 'The requester' }, { value: 'AGENT', label: 'Us (an agent)' }], c.lastReplyBy) + '</label><label class="field">Has the tag<input name="tag" value="' + esc(c.tag || '') + '" placeholder="optional"></label></div>' +
+        '<div class="cu-line">…and it has been <input name="waitN" inputmode="numeric" value="' + (unit === 24 ? w / 24 : w) + '" class="au-days"> <select name="waitUnit"><option value="1"' + (unit === 1 ? ' selected' : '') + '>hours</option><option value="24"' + (unit === 24 ? ' selected' : '') + '>days</option></select> since <select name="waitFrom"><option value="activity"' + (x.waitFrom !== 'created' ? ' selected' : '') + '>the last activity on it</option><option value="created"' + (x.waitFrom === 'created' ? ' selected' : '') + '>it was created</option></select></div>' +
+        '<h3 class="cu-h">Then…</h3><div id="cu-acts">' + (x.actions || []).map(actionRow).join('') + '</div>' +
+        '<button type="button" class="btn sm" id="cu-add">+ Add action</button>' +
+        '<div class="hint">In messages: <span class="kw">{name}</span> requester’s first name, <span class="kw">{subject}</span>, <span class="kw">{ticket}</span> number, <span class="kw">{assignee}</span>, <span class="kw">{status}</span>.</div>' +
+        '<label class="check"><input type="checkbox" name="enabled"' + (x.enabled !== false ? ' checked' : '') + '> On</label>' +
+        '<div class="row"><button type="button" class="btn sm" id="cu-preview">Preview: which tickets would it act on now?</button>' + (x.id ? '<button type="button" class="btn sm danger" id="cu-del" style="margin-left:auto">Delete</button>' : '') + '</div><div id="cu-prev" class="small"></div>',
+      async (f) => {
+        const rule = read(f);
+        if (rule.enabled) {
+          const p = await call('previewAutomation', rule);
+          if (p.count && !confirm('This automation would act on ' + p.count + ' ticket' + (p.count === 1 ? '' : 's') + ' at the next hourly run' + (p.capped ? ' (100 per run)' : '') + '. Save it?')) throw new Error('Not saved.');
+        }
+        await call('saveAutomation', rule);
+        toast('Automation saved');
+        go('admin-automations', {}, true);
+      },
+      'Save automation',
+    );
+    form.closest('.modal').classList.add('modal-wide');
+    const read = (f) => ({
+      id: x.id,
+      name: f.auName.value,
+      enabled: f.enabled.checked,
+      conditions: {
+        status: $$('[name=status]:checked', f).map((i) => i.value),
+        priority: $$('[name=priority]:checked', f).map((i) => i.value),
+        categoryId: f.categoryId.value ? [f.categoryId.value] : [],
+        teamId: f.teamId.value ? [f.teamId.value] : [],
+        typeId: f.typeId.value ? [f.typeId.value] : [],
+        assigned: f.assigned.value,
+        lastReplyBy: f.lastReplyBy.value,
+        tag: f.tag.value,
+      },
+      wait: (Number(f.waitN.value) || 0) * Number(f.waitUnit.value),
+      waitFrom: f.waitFrom.value,
+      actions: $$('.cu-act', f).map((row) => ({ type: $('[data-at]', row).value, value: $('[data-av]', row).value })),
+    });
+    const wireActs = () => {
+      $$('.cu-act', form).forEach((row) => {
+        $('[data-at]', row).onchange = (e) => ($('.cu-av', row).innerHTML = actionValue({ type: e.target.value, value: '' }));
+        $('[data-ax]', row).onclick = () => row.remove();
+      });
+    };
+    wireActs();
+    $('#cu-add').onclick = () => {
+      $('#cu-acts').insertAdjacentHTML('beforeend', actionRow({ type: 'note', value: '' }));
+      wireActs();
+    };
+    $('#cu-preview').onclick = async (e) => {
+      const done = busy(e.target, 'Checking…');
+      try {
+        const p = await call('previewAutomation', read(form));
+        $('#cu-prev').innerHTML = p.count
+          ? '<strong>' + p.count + ' ticket' + (p.count === 1 ? '' : 's') + '</strong> right now' + (p.capped ? ' (it acts on 100 per hourly run)' : '') + ':<ul class="cu-prev">' + p.tickets.map((t) => '<li>' + esc(t.ref) + ' · ' + esc(t.subject) + ' <span class="muted">(' + esc(label(t.status)) + ')</span></li>').join('') + (p.count > p.tickets.length ? '<li class="muted">…and ' + (p.count - p.tickets.length) + ' more</li>' : '') + '</ul>'
+          : 'No tickets match right now.';
+        $('.error', form).hidden = true;
+      } catch (err) {
+        const b = $('.error', form);
+        b.textContent = err.message;
+        b.hidden = false;
+      }
+      done();
+    };
+    if ($('#cu-del'))
+      $('#cu-del').onclick = async () => {
+        if (!confirm('Delete “' + x.name + '”?')) return;
+        try {
+          await call('deleteAutomation', { id: x.id });
+          $('#modal-root').innerHTML = '';
+          toast('Deleted');
+          go('admin-automations', {}, true);
+        } catch (err) {
+          fail(err);
+        }
+      };
+  }
+
   /** Automations: timed rules that run every hour (pending follow-up → auto-resolve → auto-close). */
   PAGES['admin-automations'] = async (main, r, current) => {
-    const [s, st] = await Promise.all([call('getSettings'), call('automationStatus')]);
+    const [s, st, au] = await Promise.all([call('getSettings'), call('automationStatus'), call('adminAutomations')]);
     if (!current()) return;
     const num = (name, v, on) => '<input name="' + name + '" inputmode="numeric" value="' + (v || '') + '" class="au-days"' + (on ? '' : ' disabled') + ' aria-label="days">';
     const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
@@ -3529,6 +3675,22 @@
       '<div class="card au-card"><label class="au-head"><input type="checkbox" name="closeOn"' + (closeOn ? ' checked' : '') + '><span><strong>Close resolved tickets</strong><span class="muted small">Closed tickets can’t be reopened by replying; a reply starts a new ticket instead.</span></span></label>' +
       '<div class="au-body"><div class="au-line">Close tickets ' + num('autoCloseDays', s.autoCloseDays || 7, closeOn) + ' days after they were resolved.</div></div></div>' +
       '<div class="row"><button class="btn primary">Save</button><span class="hint" id="au-saved"></span></div></form>' +
+      '<div class="topline" style="margin-top:26px"><h2 style="margin:0">Your automations</h2><button type="button" class="btn primary" id="au-new">+ New automation</button></div>' +
+      '<p class="muted small" style="margin:4px 0 10px">Build your own: when a ticket matches your conditions for long enough, do something. Each one acts on a ticket once, then waits until something else happens on it.</p>' +
+      (au.rules.length
+        ? '<div class="card cu-list" style="max-width:760px">' +
+          au.rules
+            .map(
+              (x) =>
+                '<div class="cu-row"><label class="cu-toggle" title="On / off"><input type="checkbox" data-cu-on="' + esc(x.id) + '"' + (x.enabled ? ' checked' : '') + '></label><div style="min-width:0;flex:1"><strong>' + esc(x.name) + '</strong>' +
+                '<div class="small muted">' + esc(autoSummary(x, au.types)) + '</div>' +
+                '<div class="small muted">' + (x.runCount ? 'Ran ' + x.runCount + ' time' + (x.runCount === 1 ? '' : 's') + (x.lastRunAt ? ', last ' + esc(when(x.lastRunAt)) : '') : 'Hasn’t run yet') + '</div>' +
+                (x.lastError ? '<div class="small overdue">Last problem: ' + esc(x.lastError) + '</div>' : '') +
+                '</div><button type="button" class="btn sm" data-cu-edit="' + esc(x.id) + '">Edit</button></div>',
+            )
+            .join('') +
+          '</div>'
+        : '<div class="empty" style="max-width:760px">No automations of your own yet.</div>') +
       // status
       '<h2 style="margin:22px 0 8px">Right now</h2><div class="au-stats">' +
       '<div class="card au-stat"><div class="au-num">' + st.pending + '</div><div class="small muted">Pending tickets</div></div>' +
@@ -3541,6 +3703,22 @@
       (st.recent.length
         ? '<div class="card act-list">' + st.recent.map((e) => '<div class="act-row"><div class="act-when muted small">' + esc(when(e.at)) + '</div><div class="act-what">' + esc(e.type === 'status' ? 'closed the ticket (resolved for ' + s.autoCloseDays + '+ days)' : eventText(e)) + '</div><div class="act-ticket small">' + (e.ticketId ? link('ticket', { id: Number(e.ticketId) }, esc(ref(e.ticketId, e.ticketRef))) + ' <span class="muted">' + esc(e.subject) + '</span>' : '') + '</div></div>').join('') + '</div>'
         : '<p class="muted small">None yet.</p>');
+    $('#au-new').onclick = () => automationEditor(null, au.types);
+    $$('[data-cu-edit]', main).forEach((b) => (b.onclick = () => automationEditor(au.rules.find((x) => x.id === b.dataset.cuEdit), au.types)));
+    $$('[data-cu-on]', main).forEach(
+      (b) =>
+        (b.onchange = async () => {
+          const x = au.rules.find((r) => r.id === b.dataset.cuOn);
+          try {
+            await call('saveAutomation', Object.assign({}, x, { enabled: b.checked }));
+            x.enabled = b.checked;
+            toast(x.name + (b.checked ? ' on' : ' off'));
+          } catch (e) {
+            b.checked = !b.checked;
+            fail(e);
+          }
+        }),
+    );
     const f = $('#au-f');
     const sync = () => {
       const a = f.askOn.checked;

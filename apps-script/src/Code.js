@@ -368,7 +368,7 @@ const Maintenance = {
     Db.table('Tickets').all().forEach((t) => (tickets[t.id] = t));
     const recent = Db.table('Events')
       .all()
-      .filter((e) => e.type === 'pending_reminder' || e.type === 'auto_resolved' || (e.type === 'status' && e.data && e.data.reason === 'auto-close'))
+      .filter((e) => e.type === 'pending_reminder' || e.type === 'auto_resolved' || e.type === 'automation' || (e.type === 'status' && e.data && e.data.reason === 'auto-close'))
       .reverse()
       .slice(0, 15)
       .map((e) => ({ at: e.at, type: e.type, data: e.data || {}, ticketId: e.ticketId, ticketRef: tickets[e.ticketId] ? Settings.ref(e.ticketId) : '', subject: tickets[e.ticketId] ? tickets[e.ticketId].subject : '' }));
@@ -390,6 +390,7 @@ const Maintenance = {
     let closed = 0;
     let reminded = 0;
     const pending = Maintenance.pendingFollowUps(s, now);
+    const custom = Automations.run(now);
     if (s.autoCloseDays) {
       const cutoff = new Date(now.getTime() - s.autoCloseDays * 86400000).toISOString();
       for (const t of Db.table('Tickets').filter((x) => x.status === 'RESOLVED' && x.resolvedAt && x.resolvedAt < cutoff)) {
@@ -417,7 +418,7 @@ const Maintenance = {
         .forEach((row) => sh.deleteRow(row));
       Db.reset();
     }
-    return { closed, reminded, asked: pending.asked, autoResolved: pending.resolved };
+    return { closed, reminded, asked: pending.asked, autoResolved: pending.resolved, automations: custom };
   },
 };
 

@@ -249,6 +249,21 @@ table.list tr.clickable { cursor: pointer; }
 .acc-row:hover, .acc-row.active { background: var(--hover, rgba(42, 120, 214, .06)); }
 .acc-pills { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .au-card { padding: 14px 16px; }
+.cu-list { padding: 0; overflow: hidden; }
+.cu-row { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.cu-row:last-child { border-bottom: 0; }
+.cu-toggle input { margin-top: 3px; }
+.cu-h { margin: 14px 0 6px; font-size: 15px; }
+.cu-checks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.cu-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.cu-line select, .cu-line input { width: auto; flex: 0 0 auto; }
+.cu-line input.au-days { width: 64px; }
+#cu-add { justify-self: start; align-self: flex-start; }
+.cu-act { border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin-bottom: 8px; display: grid; gap: 6px; }
+.cu-av select, .cu-av input, .cu-av textarea { width: 100%; }
+.cu-prev { margin: 6px 0 0; padding-left: 18px; }
+.modal.modal-wide { max-width: 640px; }
+
 .au-head { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 .au-head input { margin-top: 3px; }
 .au-head > span { display: flex; flex-direction: column; gap: 2px; }

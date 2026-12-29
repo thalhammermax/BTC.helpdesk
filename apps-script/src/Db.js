@@ -5,8 +5,8 @@
 const Db = {
   SCHEMA: {
     Tickets: {
-      cols: ['id', 'subject', 'status', 'priority', 'channel', 'requesterEmail', 'requesterName', 'assigneeEmail', 'teamId', 'categoryId', 'tags', 'watchers', 'createdAt', 'updatedAt', 'firstResponseAt', 'firstResponseDue', 'resolutionDue', 'resolvedAt', 'closedAt', 'description', 'sourceUrl', 'autoRules', 'gmailThreadId', 'refs', 'mergedInto', 'slaNotified', 'lastReplyBy', 'slaOverride', 'externalKey', 'ref', 'typeId', 'answers', 'followUpAt'],
-      json: ['tags', 'watchers', 'refs', 'slaOverride', 'answers'],
+      cols: ['id', 'subject', 'status', 'priority', 'channel', 'requesterEmail', 'requesterName', 'assigneeEmail', 'teamId', 'categoryId', 'tags', 'watchers', 'createdAt', 'updatedAt', 'firstResponseAt', 'firstResponseDue', 'resolutionDue', 'resolvedAt', 'closedAt', 'description', 'sourceUrl', 'autoRules', 'gmailThreadId', 'refs', 'mergedInto', 'slaNotified', 'lastReplyBy', 'slaOverride', 'externalKey', 'ref', 'typeId', 'answers', 'followUpAt', 'autoFired'],
+      json: ['tags', 'watchers', 'refs', 'slaOverride', 'answers', 'autoFired'],
       num: ['id', 'mergedInto'],
       bool: ['slaNotified'],
     },
@@ -25,6 +25,12 @@ const Db = {
       json: ['keywords', 'excludeKeywords', 'addTags', 'requesterEmails'],
       num: ['position', 'hitCount', 'slaFirstResponseHours', 'slaResolutionHours'],
       bool: ['enabled', 'wholeWord', 'stopProcessing'],
+    },
+    Automations: {
+      cols: ['id', 'name', 'enabled', 'position', 'conditions', 'wait', 'waitFrom', 'actions', 'runCount', 'lastRunAt', 'lastError', 'createdAt'],
+      json: ['conditions', 'actions'],
+      num: ['position', 'wait', 'runCount'],
+      bool: ['enabled'],
     },
     Canned: { cols: ['id', 'title', 'body', 'createdBy'], json: [], num: [], bool: [] },
     RequestTypes: {
