@@ -129,11 +129,9 @@ On an access-request ticket, agents see an **Accounts** card with **Create Micro
 
 Setup (Settings → Microsoft accounts, steps included there): an app registration with Graph application permissions `User.ReadWrite.All`, `GroupMember.ReadWrite.All`, `Synchronization.ReadWrite.All` (admin consent), a client secret (kept in script properties), the group's object ID and the Google Workspace enterprise app's object ID.
 
-**Protected accounts:** before any password or MFA reset, the help desk checks the account itself, because Microsoft does *not* stop the app from resetting admins. It refuses:
-- help desk owners;
-- accounts on the Settings protected list;
-- anyone with an Entra admin role, active or PIM-eligible;
-- members of role-assignable groups.
+**Protected accounts:** before any change to an account (password, MFA, sign-out, reactivate, Google groups/OU), the help desk checks it itself, because Microsoft does *not* stop the app from resetting admins. It refuses only:
+- Microsoft **Global Administrators**: assigned directly, PIM-eligible, or through a role-assignable group;
+- Google **super admins** (delegated/custom-role Google admins are not protected).
 
 If it can't run the checks, it refuses everyone. This needs the Graph permission `RoleManagement.Read.Directory`.
 
@@ -154,9 +152,9 @@ If it can't run the checks, it refuses everyone. This needs the Graph permission
 **Reactivate, Google groups and OU** (needs helpdesk@ to have a limited Google admin role, see Settings → Microsoft accounts → Google admin role, then run `authorizeGoogleAdmin` once):
 - The Accounts card shows accounts blocked in Microsoft or suspended in Google, on matches and on the linked account, with Reactivate. Linking or creating can reactivate at the same time.
 - The SSO menu has *Google groups, OU & status…*: see the person's OU and groups, move OU, add/remove groups, unsuspend. Changes are noted on the ticket.
-- Guardrails: Google admins and Microsoft-protected accounts (admin roles, owners, protected list) are refused; groups and OUs listed in Settings are off-limits (sub-OUs included).
+- Guardrails: Google super admins and Microsoft Global Administrators are refused; groups and OUs listed in Settings are off-limits (sub-OUs included).
 
-**Sign out everywhere:** SSO menu → *Sign out everywhere…* ends the person's Microsoft sign-in sessions (Graph `revokeSignInSessions`) and resets their Google sign-in cookies (signs them out of Google on every device). Both are ticked by default, because Google sign-in goes through Microsoft and a live Microsoft session could sign them back in to Google. Their password and sign-in methods don't change. Same safeguard as resets (admins and protected accounts refused, fails closed); noted on the ticket and in the Activity log. Google side needs the *User Security Management* privilege on helpdesk@'s admin role, then run `authorizeGoogleSignOut` once.
+**Sign out everywhere:** SSO menu → *Sign out everywhere…* ends the person's Microsoft sign-in sessions (Graph `revokeSignInSessions`) and resets their Google sign-in cookies (signs them out of Google on every device). Both are ticked by default, because Google sign-in goes through Microsoft and a live Microsoft session could sign them back in to Google. Their password and sign-in methods don't change. Same safeguard as resets (Global Administrators and Google super admins refused, fails closed); noted on the ticket and in the Activity log. Google side needs the *User Security Management* privilege on helpdesk@'s admin role, then run `authorizeGoogleSignOut` once.
 
 **Accounts & sign-in page (agents):** left menu → *Accounts & sign-in*. Search by name or email across Microsoft and Google, open a person to see their Microsoft and Google status, and use the same tools as the SSO menu without a ticket: reset password, reset MFA, sign out everywhere, Google groups & OU, reactivate. Same safeguards (protected accounts are view only). Actions taken here aren't on any ticket, so they're recorded in the Activity log ("no ticket") and in the person's *Recent account actions*; password/TAP results show a ready-to-copy message instead of adding to a reply.
 

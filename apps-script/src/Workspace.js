@@ -28,14 +28,9 @@ const Workspace = {
     if (!ga.available) throw new Error(ga.error);
     if (!ga.exists) throw new Error('No Google Workspace account found for ' + e + '.');
     if (what) {
-      if (ga.isAdmin) throw new Error('The help desk won’t ' + what + ' for ' + ga.email + ': it’s a Google admin account. Do it in the Google Admin console.');
+      if (ga.isAdmin) throw new Error('The help desk won’t ' + what + ' for ' + ga.email + ': it’s a Google super admin account. Do it in the Google Admin console.');
       const ms = Entra.config().ready ? Entra.findUser(ga.email) : null;
       if (ms) Entra.assertResettable(ms, what);
-      else {
-        const s = Settings.get();
-        const listed = (s.bootstrapAdmins || []).concat(s.msProtected || []).map((x) => String(x).toLowerCase());
-        if (listed.indexOf(ga.email) >= 0) throw new Error('The help desk won’t ' + what + ' for ' + ga.email + ': it’s a protected account.');
-      }
     }
     return ga;
   },

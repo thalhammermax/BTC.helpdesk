@@ -128,41 +128,52 @@ const Entra = {
     mfa: ['UserAuthenticationMethod.ReadWrite.All', 'RoleManagement.Read.Directory'],
   },
 
+  /** Global Administrator's fixed role template id (the same in every tenant). */
+  GLOBAL_ADMIN: '62e90394-69f5-4237-9190-012177145e10',
+
   /**
-   * Is this account off-limits for help desk resets? Checked by the help desk itself before every password
-   * or MFA change: Microsoft does NOT stop an app with User-PasswordProfile.ReadWrite.All from resetting admins.
-   * Protected: help desk owners, the Settings list, anyone with an Entra admin role (active or PIM-eligible),
-   * and members of role-assignable groups. If any check can't be done, the account counts as protected.
-   * Returns {protected, reason}.
+   * Is this account off-limits to the help desk? Only Global Administrators are: whether the role is active,
+   * PIM-eligible, or given through a role-assignable group. Microsoft does NOT stop an app with
+   * User-PasswordProfile.ReadWrite.All from resetting admins, so the help desk checks before every change.
+   * If the check can't be done, the account counts as protected. Returns {protected, reason}.
    */
   protection(u) {
-    const ids = [u.userPrincipalName, u.mail].concat(u.otherMails || []).filter(Boolean).map((x) => String(x).toLowerCase());
-    const s = Settings.get();
-    const listed = (s.bootstrapAdmins || []).concat(s.msProtected || []).map((x) => String(x).toLowerCase());
-    if (ids.some((x) => listed.indexOf(x) >= 0)) return { protected: true, reason: (s.bootstrapAdmins || []).some((x) => ids.indexOf(String(x).toLowerCase()) >= 0) ? 'help desk owner' : 'on the protected accounts list in Settings' };
-    const fail = (what, e) => ({ protected: true, reason: 'couldn’t check ' + what + ' (' + (e.code === 403 ? 'the app needs RoleManagement.Read.Directory — add it as an Application permission and grant admin consent' : e.graph || e.message) + '), so resets are blocked to be safe' });
-    const id = encodeURIComponent(u.id);
-    // 1. active admin roles (directly assigned)
+    const fail = (what, e) => ({ protected: true, reason: 'couldn’t check ' + what + ' (' + (e.code === 403 ? 'the app needs RoleManagement.Read.Directory — add it as an Application permission and grant admin consent' : e.graph || e.message) + '), so changes are blocked to be safe' });
+    const isGA = (x) => {
+      const d = x.roleDefinition || {};
+      return x.roleDefinitionId === Entra.GLOBAL_ADMIN || d.templateId === Entra.GLOBAL_ADMIN || d.id === Entra.GLOBAL_ADMIN || d.displayName === 'Global Administrator';
+    };
+    const exp = '&$expand=roleDefinition($select=id,templateId,displayName)';
+    const active = (pid) => ((Entra.graph('get', '/roleManagement/directory/roleAssignments?$filter=' + encodeURIComponent("principalId eq '" + pid + "'") + exp) || {}).value || []).some(isGA);
+    // tenants without PIM licensing just say so: nobody can be eligible there
+    const eligible = (pid) => {
+      try {
+        return ((Entra.graph('get', '/roleManagement/directory/roleEligibilitySchedules?$filter=' + encodeURIComponent("principalId eq '" + pid + "'") + exp) || {}).value || []).some(isGA);
+      } catch (e) {
+        if (/licen[cs]e|P2|premium|AadPremiumLicenseRequired/i.test(e.graph || '')) return false;
+        throw e;
+      }
+    };
+    // 1. Global Administrator assigned to them
     try {
-      const r = Entra.graph('get', "/roleManagement/directory/roleAssignments?$filter=" + encodeURIComponent("principalId eq '" + u.id + "'") + '&$expand=roleDefinition($select=displayName)') || {};
-      if ((r.value || []).length) return { protected: true, reason: 'has the admin role ' + r.value.map((x) => (x.roleDefinition && x.roleDefinition.displayName) || 'admin').join(', ') };
+      if (active(u.id)) return { protected: true, reason: 'Global Administrator' };
     } catch (e) {
       return fail('admin roles', e);
     }
-    // 2. roles they can activate (Privileged Identity Management); tenants without PIM licensing just say so
+    // 2. Global Administrator they can activate (Privileged Identity Management)
     try {
-      const r = Entra.graph('get', "/roleManagement/directory/roleEligibilitySchedules?$filter=" + encodeURIComponent("principalId eq '" + u.id + "'") + '&$expand=roleDefinition($select=displayName)') || {};
-      if ((r.value || []).length) return { protected: true, reason: 'is eligible for the admin role ' + r.value.map((x) => (x.roleDefinition && x.roleDefinition.displayName) || 'admin').join(', ') };
+      if (eligible(u.id)) return { protected: true, reason: 'eligible for Global Administrator' };
     } catch (e) {
-      if (!/licen[cs]e|P2|premium|AadPremiumLicenseRequired/i.test(e.graph || '')) return fail('eligible admin roles', e);
+      return fail('eligible admin roles', e);
     }
-    // 3. groups that can hold admin roles (roles given through a group)
+    // 3. Global Administrator given to a role-assignable group they're in
     try {
-      let url = '/users/' + id + '/transitiveMemberOf/microsoft.graph.group?$select=displayName,isAssignableToRole&$top=999';
+      let url = '/users/' + encodeURIComponent(u.id) + '/transitiveMemberOf/microsoft.graph.group?$select=id,displayName,isAssignableToRole&$top=999';
       for (let page = 0; url && page < 20; page++) {
         const r = Entra.graph('get', url) || {};
-        const g = (r.value || []).find((x) => x.isAssignableToRole);
-        if (g) return { protected: true, reason: 'is in the role-assignable group “' + g.displayName + '”' };
+        for (const g of (r.value || []).filter((x) => x.isAssignableToRole)) {
+          if (active(g.id) || eligible(g.id)) return { protected: true, reason: 'Global Administrator through the group “' + g.displayName + '”' };
+        }
         url = r['@odata.nextLink'] || '';
       }
     } catch (e) {
@@ -456,7 +467,7 @@ const Entra = {
         suspended: !!u.suspended,
         reason: u.suspensionReason || '',
         archived: !!u.archived,
-        isAdmin: !!(u.isAdmin || u.isDelegatedAdmin),
+        isAdmin: !!u.isAdmin, // super admin; delegated admins (custom roles) aren't protected
       };
     } catch (e) {
       if (/not found|Resource Not Found|404/i.test(String(e.message))) return { available: true, exists: false };
@@ -504,16 +515,11 @@ const Entra = {
       const ga = Entra.googleAdminUser(email);
       if (!ga.available) throw new Error(ga.error);
       if (!ga.exists) throw new Error('No Google Workspace account found for ' + email + '.');
-      if (ga.isAdmin) throw new Error('The help desk won’t unsuspend ' + ga.email + ': it’s a Google admin account. Do it in the Google Admin console.');
+      if (ga.isAdmin) throw new Error('The help desk won’t unsuspend ' + ga.email + ': it’s a Google super admin account. Do it in the Google Admin console.');
       if (ga.archived) throw new Error(ga.email + ' is archived in Google, not suspended. Restore it in the Google Admin console (it needs a license).');
       // the Microsoft safeguard covers the same person when they have a Microsoft account; otherwise the owner/protected lists
       const ms = u || Entra.findUser(ga.email);
       if (ms) Entra.assertResettable(ms, 'unsuspend the Google account');
-      else {
-        const s = Settings.get();
-        const listed = (s.bootstrapAdmins || []).concat(s.msProtected || []).map((x) => String(x).toLowerCase());
-        if (listed.indexOf(ga.email) >= 0 || listed.indexOf(email) >= 0) throw new Error('The help desk won’t unsuspend ' + ga.email + ': it’s a protected account.');
-      }
       if (ga.suspended) AdminDirectory.Users.update({ suspended: false }, ga.email);
       done.google = true;
     }
@@ -606,7 +612,7 @@ const Entra = {
         ((r && r.users) || []).forEach((g) => {
           const p = row(String(g.primaryEmail).toLowerCase());
           p.name = p.name || (g.name && g.name.fullName) || '';
-          p.google = { suspended: !!g.suspended, archived: !!g.archived, isAdmin: !!(g.isAdmin || g.isDelegatedAdmin), orgUnitPath: g.orgUnitPath || '/' };
+          p.google = { suspended: !!g.suspended, archived: !!g.archived, isAdmin: !!g.isAdmin, orgUnitPath: g.orgUnitPath || '/' };
         });
       } catch (e) {
         errors.push('Google: ' + e.message);
@@ -640,16 +646,10 @@ const Entra = {
         out.name = out.name || ga.name || '';
         if (ga.isAdmin && !out.protected) {
           out.protected = true;
-          out.protectedReason = 'Google admin account';
+          out.protectedReason = 'Google super admin';
         }
       }
     } else out.google = { unknown: true, error: ga.error };
-    const s = Settings.get();
-    const listed = (s.bootstrapAdmins || []).concat(s.msProtected || []).map((x) => String(x).toLowerCase());
-    if (!out.protected && listed.indexOf(email) >= 0) {
-      out.protected = true;
-      out.protectedReason = 'on the protected list';
-    }
     const keys = [email, out.microsoft && out.microsoft.upn, out.google && out.google.email].filter(Boolean).map((x) => String(x).toLowerCase());
     const tickets = {};
     Db.table('Tickets').all().forEach((t) => (tickets[t.id] = t));

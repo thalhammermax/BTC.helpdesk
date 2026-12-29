@@ -230,7 +230,7 @@ test('reset a Microsoft password: new temporary password in a link, optional sig
   assert.equal(g.patched.body.passwordProfile.forceChangePasswordNextSignIn, false);
   assert.equal(out2.password, g.patched.body.passwordProfile.password);
   // Microsoft protects admins; on-prem accounts are refused; unknown accounts too
-  assert.throws(() => hd.api('entraResetPassword', { email: 'it.admin@beth-tikvah.org' }), /won’t reset the password for it\.admin@beth-tikvah\.org: has the admin role Global Administrator/);
+  assert.throws(() => hd.api('entraResetPassword', { email: 'it.admin@beth-tikvah.org' }), /won’t reset the password for it\.admin@beth-tikvah\.org: Global Administrator/);
   assert.throws(() => hd.api('entraResetPassword', { email: 'old.ad@beth-tikvah.org' }), /on-premises/);
   assert.throws(() => hd.api('entraResetPassword', { email: 'nobody@beth-tikvah.org' }), /No Microsoft account/);
   // requesters can't
@@ -281,7 +281,7 @@ test('reset MFA: lists methods, removes them (default last), signs out, optional
   assert.deepEqual(out2.removed, ['Email (for password reset) (s•••@gmail.com)']);
   assert.match(out2.tapError, /turned off for your organization/);
   assert.equal(out2.signedOut, false);
-  assert.throws(() => hd.api('entraResetMfa', { email: 'it.admin@beth-tikvah.org' }), /has the admin role Global Administrator/);
+  assert.throws(() => hd.api('entraResetMfa', { email: 'it.admin@beth-tikvah.org' }), /: Global Administrator\./);
   hd.as(VP);
   assert.throws(() => hd.api('entraResetMfa', { email: 'sarah.gold@beth-tikvah.org' }), /agents/);
 });
@@ -304,41 +304,52 @@ test('a permission missing from the token is named; a newly granted one is picke
   assert.equal(g.tokens, before + 1, 'fetched a fresh token after the refusal');
 });
 
-test('SAFEGUARD: agents cannot reset passwords or MFA of admins, eligible admins, role-group members, owners or listed accounts', () => {
+test('SAFEGUARD: only Global Administrators (direct, eligible, via group) are off-limits; other admins, owners and listed accounts are not', () => {
   const { hd, g } = setup();
   const add = (id, upn) => g.users.push({ id, userPrincipalName: upn, mail: upn, displayName: upn.split('@')[0] });
   add('ua', 'global.admin@beth-tikvah.org');
   add('ue', 'eligible.admin@beth-tikvah.org');
   add('ug', 'group.admin@beth-tikvah.org');
+  add('uu', 'user.admin@beth-tikvah.org');
+  add('ur', 'role.group@beth-tikvah.org');
   add('uo', 'max.thalhammer@beth-tikvah.org'); // a help desk owner
   add('ul', 'breakglass@beth-tikvah.org');
   add('uok', 'regular.staff@beth-tikvah.org');
   g.roleAssign.ua = ['Global Administrator'];
-  g.eligible.ue = ['User Administrator'];
-  g.groupsOf.ug = [{ displayName: 'Staff', isAssignableToRole: false }, { displayName: 'IT Admins', isAssignableToRole: true }];
+  g.eligible.ue = ['Global Administrator'];
+  g.groupsOf.ug = [{ id: 'gStaff', displayName: 'Staff', isAssignableToRole: false }, { id: 'gGA', displayName: 'Tenant Admins', isAssignableToRole: true }];
+  g.roleAssign.gGA = ['Global Administrator'];
+  g.roleAssign.uu = ['User Administrator'];
+  g.eligible.uu = ['Helpdesk Administrator'];
+  g.groupsOf.ur = [{ id: 'gIT', displayName: 'IT Admins', isAssignableToRole: true }];
+  g.roleAssign.gIT = ['Groups Administrator'];
   g.methods = [{ '@odata.type': '#microsoft.graph.microsoftAuthenticatorAuthenticationMethod', id: 'ma1' }];
   hd.as(ADMIN);
-  hd.api('saveSettings', { msProtected: 'Breakglass@beth-tikvah.org' });
+  hd.api('saveSettings', { msProtected: 'Breakglass@beth-tikvah.org' }); // old setting: no longer protects anyone
   hd.as(AGENT); // a regular agent
   const expect = {
-    'global.admin@beth-tikvah.org': /has the admin role Global Administrator/,
-    'eligible.admin@beth-tikvah.org': /eligible for the admin role User Administrator/,
-    'group.admin@beth-tikvah.org': /role-assignable group “IT Admins”/,
-    'max.thalhammer@beth-tikvah.org': /help desk owner/,
-    'breakglass@beth-tikvah.org': /protected accounts list/,
+    'global.admin@beth-tikvah.org': /: Global Administrator\./,
+    'eligible.admin@beth-tikvah.org': /eligible for Global Administrator/,
+    'group.admin@beth-tikvah.org': /Global Administrator through the group “Tenant Admins”/,
   };
   for (const [email, re] of Object.entries(expect)) {
     g.patched = null;
     const before = g.methods.length;
     assert.throws(() => hd.api('entraResetPassword', { email }), re, email);
     assert.throws(() => hd.api('entraResetMfa', { email }), re, email);
+    assert.throws(() => hd.api('entraSignOut', { email, microsoft: true }), re, email);
     assert.equal(g.patched, null, 'no password change sent for ' + email);
     assert.equal(g.methods.length, before, 'no method removed for ' + email);
-    const look = hd.api('entraLookup', { email });
-    assert.equal(look.protected, true);
+    assert.equal(hd.api('entraLookup', { email }).protected, true);
     const m = hd.api('entraMethods', { email });
     assert.equal(m.protected, true);
     assert.deepEqual(m.methods, [], 'methods of protected accounts aren’t listed');
+  }
+  for (const [email, id] of [['user.admin@beth-tikvah.org', 'uu'], ['role.group@beth-tikvah.org', 'ur'], ['max.thalhammer@beth-tikvah.org', 'uo'], ['breakglass@beth-tikvah.org', 'ul']]) {
+    assert.equal(hd.api('entraLookup', { email }).protected, false, email);
+    g.patched = null;
+    hd.api('entraResetPassword', { email });
+    assert.equal(g.patched.id, id, email + ' can be reset');
   }
   // without PIM licensing the eligibility check is skipped, not fatal
   g.pim = false;
@@ -517,7 +528,7 @@ test('reactivate: blocked Microsoft sign-in and suspended Google accounts, with 
   // safeguard: Microsoft admins (either side), Google admins
   assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'boss@beth-tikvah.org', microsoft: true }), /won’t turn sign-in back on .* Global Administrator/);
   assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'boss@beth-tikvah.org', google: true }), /won’t unsuspend the Google account .* Global Administrator/);
-  assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', google: true }), /Google admin account/);
+  assert.throws(() => hd.api('entraReactivate', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', google: true }), /Google super admin account/);
   assert.equal(updates.length, 1);
   // requesters can't
   hd.as(VP);
@@ -582,7 +593,7 @@ test('Google groups and OU: view, add, remove, move — with off-limits groups/O
   assert.throws(() => hd.api('googleAddGroup', { ticketId: t.id, email: em, group: 'admins@beth-tikvah.org' }), /off-limits/);
   assert.throws(() => hd.api('googleMoveOU', { ticketId: t.id, email: em, path: '/Admins/IT' }), /off-limits/);
   assert.throws(() => hd.api('googleMoveOU', { ticketId: t.id, email: 'it@beth-tikvah.org', path: '/Staff' }), /off-limits/);
-  assert.throws(() => hd.api('googleAddGroup', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', group: 'teachers@beth-tikvah.org' }), /Google admin account/);
+  assert.throws(() => hd.api('googleAddGroup', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', group: 'teachers@beth-tikvah.org' }), /Google super admin account/);
   assert.throws(() => hd.api('googleMoveOU', { ticketId: t.id, email: 'boss@beth-tikvah.org', path: '/Volunteers' }), /Global Administrator/);
   assert.equal(gu['boss@beth-tikvah.org'].orgUnitPath, '/Staff');
   // viewing an admin is fine (read only)
@@ -630,6 +641,7 @@ test('sign out everywhere: Microsoft sessions and Google cookies, with the reset
     'boss@beth-tikvah.org': { primaryEmail: 'boss@beth-tikvah.org', name: { fullName: 'Boss Katz', familyName: 'Katz' } },
     'gadmin@beth-tikvah.org': { primaryEmail: 'gadmin@beth-tikvah.org', name: { fullName: 'G Admin', familyName: 'Admin' }, isAdmin: true },
     'gonly@beth-tikvah.org': { primaryEmail: 'gonly@beth-tikvah.org', name: { fullName: 'G Only', familyName: 'Only' } },
+    'deleg@beth-tikvah.org': { primaryEmail: 'deleg@beth-tikvah.org', name: { fullName: 'Del Egated', familyName: 'Egated' }, isDelegatedAdmin: true },
   };
   const signedOut = [];
   let canSignOut = false;
@@ -670,9 +682,11 @@ test('sign out everywhere: Microsoft sessions and Google cookies, with the reset
   const before = revoked().length;
   assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'boss@beth-tikvah.org', microsoft: true, google: true }), /won’t sign out .* Global Administrator/);
   assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'boss@beth-tikvah.org', google: true }), /won’t sign out .* Global Administrator/);
-  assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', google: true }), /Google admin account/);
+  assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', google: true }), /Google super admin account/);
   assert.equal(revoked().length, before);
   assert.equal(signedOut.length, 2);
+  // a delegated (custom-role) Google admin isn't a super admin, so it can be signed out
+  assert.equal(hd.api('entraSignOut', { ticketId: t.id, email: 'deleg@beth-tikvah.org', google: true }).google, true);
   assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org' }), /Microsoft, Google or both/);
   // requesters can't
   hd.as(VP);
