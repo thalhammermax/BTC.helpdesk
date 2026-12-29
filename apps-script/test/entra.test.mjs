@@ -616,3 +616,64 @@ test('admin activity log: everything across tickets, newest first, with filters;
   // nothing secret in the log
   assert.ok(!JSON.stringify(all).includes(g.pushed || 'no-password-was-pushed'));
 });
+
+test('sign out everywhere: Microsoft sessions and Google cookies, with the reset safeguard', () => {
+  const { hd, g, t } = setup();
+  g.users.splice(0, g.users.length);
+  g.users.push(
+    { id: 'u91', displayName: 'Noa Katz', surname: 'Katz', userPrincipalName: 'noa.katz@beth-tikvah.org', accountEnabled: true, otherMails: [] },
+    { id: 'uadmin', displayName: 'Boss Katz', surname: 'Katz', userPrincipalName: 'boss@beth-tikvah.org', accountEnabled: true, otherMails: [] }
+  );
+  const gusers = {
+    'noa.katz@beth-tikvah.org': { primaryEmail: 'noa.katz@beth-tikvah.org', name: { fullName: 'Noa Katz', familyName: 'Katz' } },
+    'boss@beth-tikvah.org': { primaryEmail: 'boss@beth-tikvah.org', name: { fullName: 'Boss Katz', familyName: 'Katz' } },
+    'gadmin@beth-tikvah.org': { primaryEmail: 'gadmin@beth-tikvah.org', name: { fullName: 'G Admin', familyName: 'Admin' }, isAdmin: true },
+    'gonly@beth-tikvah.org': { primaryEmail: 'gonly@beth-tikvah.org', name: { fullName: 'G Only', familyName: 'Only' } },
+  };
+  const signedOut = [];
+  let canSignOut = false;
+  hd.ctx.AdminDirectory = {
+    Users: {
+      list: () => ({ users: Object.values(gusers) }),
+      get: (e) => {
+        if (!gusers[e]) throw new Error('Resource Not Found: userKey');
+        return gusers[e];
+      },
+      signOut: (e) => {
+        if (!canSignOut) throw new Error('Not Authorized to access this resource/api');
+        signedOut.push(e);
+      },
+    },
+  };
+  hd.g('Entra._gaAvail = null');
+  const revoked = () => g.calls.filter((c) => /revokeSignInSessions/.test(c));
+
+  // Google privilege missing: Microsoft still happens, and the Google problem is explained
+  const r1 = hd.api('entraSignOut', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org', microsoft: true, google: true });
+  assert.equal(r1.microsoft, true);
+  assert.equal(r1.google, false);
+  assert.match(r1.errors[0], /User Security Management/);
+  assert.equal(revoked().length, 1);
+  assert.match(revoked()[0], /u91/);
+
+  canSignOut = true;
+  const r2 = hd.api('entraSignOut', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org', microsoft: true, google: true });
+  assert.equal(JSON.stringify([r2.microsoft, r2.google, r2.errors]), JSON.stringify([true, true, []]));
+  assert.equal(JSON.stringify(signedOut), JSON.stringify(['noa.katz@beth-tikvah.org']));
+  // Google-only person
+  assert.equal(hd.api('entraSignOut', { ticketId: t.id, email: 'gonly@beth-tikvah.org', google: true }).google, true);
+  const ev = hd.api('getTicket', { id: t.id }).events.filter((e) => e.type === 'account_signed_out');
+  assert.equal(ev.length, 3);
+
+  // safeguard: checked before anything is changed, on either side
+  const before = revoked().length;
+  assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'boss@beth-tikvah.org', microsoft: true, google: true }), /won’t sign out .* Global Administrator/);
+  assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'boss@beth-tikvah.org', google: true }), /won’t sign out .* Global Administrator/);
+  assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'gadmin@beth-tikvah.org', google: true }), /Google admin account/);
+  assert.equal(revoked().length, before);
+  assert.equal(signedOut.length, 2);
+  assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org' }), /Microsoft, Google or both/);
+  // requesters can't
+  hd.as(VP);
+  assert.throws(() => hd.api('entraSignOut', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org', microsoft: true }));
+});

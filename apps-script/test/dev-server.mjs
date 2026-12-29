@@ -30,6 +30,7 @@ hd.ctx.AdminDirectory = { Users: {
   list: (o) => ({ users: Object.values(gAdm).filter((u) => !/familyName/.test(o.query || '') || String(o.query).includes(u.name.familyName)) }),
   get: (e) => { if (!gAdm[e]) throw new Error('Resource Not Found: userKey'); return gAdm[e]; },
   update: (b, e) => Object.assign(gAdm[e], b),
+  signOut: (e) => { if (!gAdm[e]) throw new Error('Resource Not Found: userKey'); },
 }, Groups: { list: (o) => ({ groups: Object.keys(gGroups).filter((k) => !o.userKey || gGroups[k].includes(o.userKey)).map((k) => ({ email: k, name: k.split('@')[0].replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) })) }) },
   Members: { insert: (m, g) => gGroups[g].push(m.email), remove: (g, m) => (gGroups[g] = gGroups[g].filter((x) => x !== m)) },
   Orgunits: { list: () => ({ organizationUnits: ['/Staff', '/Board', '/Volunteers', '/Admins'].map((p) => ({ orgUnitPath: p })) }) },

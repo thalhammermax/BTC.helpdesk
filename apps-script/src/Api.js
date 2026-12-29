@@ -28,6 +28,7 @@ const Api = {
     googleRemoveGroup: 'staff',
     googleMoveOU: 'staff',
     entraReactivate: 'staff',
+    entraSignOut: 'staff',
     entraLink: 'staff',
     entraUnlink: 'staff',
     entraResetPassword: 'staff',
@@ -78,7 +79,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink', 'entraReactivate', 'googleAddGroup', 'googleRemoveGroup', 'googleMoveOU'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink', 'entraReactivate', 'entraSignOut', 'googleAddGroup', 'googleRemoveGroup', 'googleMoveOU'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -745,6 +746,9 @@ const Api = {
     },
     entraReactivate(user, a) {
       return Entra.reactivate(user, a);
+    },
+    entraSignOut(user, a) {
+      return Entra.signOut(user, a);
     },
     entraMatches(user, a) {
       return Entra.matches(user, a);

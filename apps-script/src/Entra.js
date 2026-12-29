@@ -522,6 +522,50 @@ const Entra = {
     return done;
   },
 
+  /**
+   * Sign someone out everywhere: revoke their Microsoft sign-in sessions and/or reset their Google
+   * sign-in cookies (Google signs them out on every device). a: {email, ticketId, microsoft, google}.
+   * Every account is checked against the safeguard before anything is changed, and the check fails closed.
+   */
+  signOut(user, a) {
+    const email = String(a.email || '').trim().toLowerCase();
+    if (!email) throw new Error('Which account?');
+    if (!a.microsoft && !a.google) throw new Error('Choose Microsoft, Google or both.');
+    const ticket = a.ticketId ? Tickets.get(a.ticketId) : null;
+    let u = null;
+    let ga = null;
+    if (a.microsoft) {
+      if (!Entra.config().ready) throw new Error('Microsoft isn’t connected to the help desk.');
+      u = Entra.findUser(email);
+      if (!u) throw new Error('No Microsoft account found for ' + email + '.');
+      Entra.assertResettable(u, 'sign out');
+    }
+    if (a.google) ga = Workspace.target(email, 'sign out');
+    const out = { email, microsoft: false, google: false, errors: [] };
+    if (u) {
+      try {
+        Entra.graph('post', '/users/' + encodeURIComponent(u.id) + '/revokeSignInSessions', {});
+        out.microsoft = true;
+      } catch (e) {
+        out.errors.push(e.code === 403 ? Entra.denied('sign them out of Microsoft', 'User.RevokeSessions.All', e, u.userPrincipalName).message : 'Microsoft: ' + e.message);
+      }
+    }
+    if (ga) {
+      try {
+        AdminDirectory.Users.signOut(ga.email);
+        out.google = true;
+      } catch (e) {
+        const m = String((e && e.message) || e);
+        out.errors.push(/not authori[sz]ed|forbidden|insufficient|permission/i.test(m)
+          ? 'Google refused to sign them out (' + m + '). Give the help desk admin role the Users → User Security Management privilege, then run authorizeGoogleSignOut once in the script editor.'
+          : 'Google: ' + m);
+      }
+    }
+    if (!out.microsoft && !out.google) throw new Error(out.errors.join(' ') || 'Nothing was changed.');
+    if (ticket) Tickets.logEvent(ticket.id, user.email, 'account_signed_out', { email, microsoft: out.microsoft, google: out.google });
+    return out;
+  },
+
   /** "This is them": attach an existing account to the ticket, optionally adding it to the Google group. */
   link(user, a) {
     const t = Tickets.get(a.ticketId);

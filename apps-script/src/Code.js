@@ -404,6 +404,22 @@ function authorizeGoogleDirectory() {
  * Run once from the Apps Script editor (as helpdesk@) after the reactivation feature was added and helpdesk@
  * was given its limited Google admin role: approves the permission and checks the role works.
  */
+/**
+ * Run once after adding "Sign out everywhere": grants the Google sign-out permission. It tries to sign out an
+ * account that doesn't exist, so nobody is actually signed out.
+ */
+function authorizeGoogleSignOut() {
+  const domain = String(Session.getEffectiveUser().getEmail()).split('@')[1];
+  try {
+    AdminDirectory.Users.signOut('signout-permission-check-' + Date.now() + '@' + domain);
+    console.log('OK: Google accepted the request.');
+  } catch (e) {
+    const m = String(e.message || e);
+    if (/not found|does not exist|resource not found/i.test(m)) console.log('OK: helpdesk@ can sign people out of Google. "Sign out everywhere" is ready.');
+    else console.log('Authorized, but Google refused: ' + m + ' — give the help desk admin role the Users → User Security Management privilege (Google Admin console → Account → Admin roles), then run this again.');
+  }
+}
+
 function authorizeGoogleAdmin() {
   try {
     const r = AdminDirectory.Users.list({ customer: 'my_customer', maxResults: 1, projection: 'basic', viewType: 'admin_view' });
