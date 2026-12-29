@@ -43,6 +43,7 @@ const Entra = {
     const props = PropertiesService.getScriptProperties();
     props.deleteProperty(Entra.TOKEN_KEY);
     props.deleteProperty(Entra.SYNC_KEY);
+    Object.keys(props.getProperties()).filter((k) => k.indexOf('MS_SYNC_APP_') === 0).forEach((k) => props.deleteProperty(k));
   },
 
   token() {
@@ -1097,6 +1098,114 @@ const Entra = {
       }
     });
     return Object.assign({}, result, { state: Entra.state(t.id) });
+  },
+
+  /** SSO apps listed in Settings (e.g. Amazon Business): [{name, groupId, appId}]. */
+  apps() {
+    return (Settings.get().msApps || []).filter((x) => x && x.name && x.groupId);
+  },
+  app(name) {
+    const a = Entra.apps().find((x) => x.name.toLowerCase() === String(name || '').trim().toLowerCase());
+    if (!a) throw new Error('No app called “' + name + '” in Settings → Microsoft accounts → SSO apps.');
+    return a;
+  },
+
+  /** Provisioning job and rule for an SSO app's enterprise app (cached). null when it has no provisioning. */
+  appSync(appId, refresh) {
+    const props = PropertiesService.getScriptProperties();
+    const key = 'MS_SYNC_APP_' + appId;
+    const cached = props.getProperty(key);
+    if (cached && !refresh) return JSON.parse(cached);
+    const sp = '/servicePrincipals/' + encodeURIComponent(appId) + '/synchronization/jobs';
+    const jobs = (Entra.graph('get', sp) || {}).value || [];
+    if (!jobs.length) {
+      props.setProperty(key, 'null');
+      return null;
+    }
+    const job = jobs[0];
+    const schema = Entra.graph('get', sp + '/' + encodeURIComponent(job.id) + '/schema') || {};
+    const rules = schema.synchronizationRules || [];
+    const rule = rules.find((r) => /azure|entra/i.test(r.sourceDirectoryName || '') && (r.objectMappings || []).some((m) => /^user$/i.test(m.sourceObjectName || ''))) || rules[0];
+    if (!rule) return null;
+    const ids = { app: appId, jobId: job.id, ruleId: rule.id };
+    props.setProperty(key, JSON.stringify(ids));
+    return ids;
+  },
+
+  /** Which SSO apps this person has (by group membership). a: {email}. */
+  appAccess(user, a) {
+    const u = Entra.findUser(a.email);
+    if (!u) throw new Error('No Microsoft account found for ' + a.email + '.');
+    const apps = Entra.apps();
+    let member = [];
+    if (apps.length) {
+      const r = Entra.graph('post', '/users/' + encodeURIComponent(u.id) + '/checkMemberGroups', { groupIds: apps.map((x) => x.groupId) }) || {};
+      member = (r.value || []).map((x) => String(x).toLowerCase());
+    }
+    const p = Entra.protection(u);
+    return {
+      upn: u.userPrincipalName,
+      displayName: u.displayName,
+      protected: p.protected,
+      protectedReason: p.reason,
+      apps: apps.map((x) => ({ name: x.name, hasAccess: member.indexOf(x.groupId) >= 0, instant: !!x.appId })),
+    };
+  },
+
+  /**
+   * Give or take away an SSO app: add to / remove from its Entra group, then (when the enterprise app has
+   * provisioning) provision on demand so the account is created in the app now. a: {email, app, remove, ticketId}.
+   */
+  setAppAccess(user, a) {
+    const app = Entra.app(a.app);
+    const u = Entra.findUser(a.email);
+    if (!u) throw new Error('No Microsoft account found for ' + a.email + '.');
+    Entra.assertResettable(u, a.remove ? 'remove ' + app.name + ' access' : 'give ' + app.name + ' access');
+    const ticket = a.ticketId ? Tickets.get(a.ticketId) : null;
+    const out = { app: app.name, upn: u.userPrincipalName, provisioned: false, message: '' };
+    try {
+      if (a.remove) Entra.graph('delete', '/groups/' + encodeURIComponent(app.groupId) + '/members/' + encodeURIComponent(u.id) + '/$ref', null, { allow404: true });
+      else Entra.graph('post', '/groups/' + encodeURIComponent(app.groupId) + '/members/$ref', { '@odata.id': Entra.GRAPH + '/directoryObjects/' + u.id });
+    } catch (e) {
+      if (!a.remove && /already exist/i.test(e.graph || e.message)) {
+        // already in the group: still provision below
+      } else if (e.code === 403) throw Entra.denied((a.remove ? 'remove people from ' : 'add people to ') + 'the ' + app.name + ' group', 'GroupMember.ReadWrite.All', e, u.userPrincipalName);
+      else throw e;
+    }
+    if (app.appId) {
+      try {
+        let ids = Entra.appSync(app.appId);
+        if (!ids) out.message = app.name + ' has no automatic provisioning in Entra, so ' + (a.remove ? 'they lose access at their next sign-in.' : 'their account is set up when they first sign in with SSO.');
+        else {
+          let result = null;
+          for (let attempt = 0; attempt < 3 && !result; attempt++) {
+            try {
+              result = Entra.readResult(
+                Entra.graph('post', '/servicePrincipals/' + encodeURIComponent(ids.app) + '/synchronization/jobs/' + encodeURIComponent(ids.jobId) + '/provisionOnDemand', {
+                  parameters: [{ ruleId: ids.ruleId, subjects: [{ objectId: u.id, objectTypeName: 'User' }] }],
+                }),
+              );
+              // group changes take a few seconds to be seen by provisioning
+              if (!a.remove && !result.ok && /scope|not (be )?found/i.test(result.message) && attempt < 2) {
+                result = null;
+                if (Utilities.sleep) Utilities.sleep(5000);
+              }
+            } catch (e) {
+              if (attempt === 2) throw e;
+              ids = Entra.appSync(app.appId, true) || ids;
+              if (Utilities.sleep) Utilities.sleep(3000);
+            }
+          }
+          out.provisioned = !!(result && result.ok);
+          out.message = result ? result.message.replace(/Google Workspace/g, app.name) : '';
+          if (a.remove && !out.provisioned) out.message = 'Removed from the group. Entra turns off their ' + app.name + ' account at its next provisioning cycle (usually within 40 minutes).';
+        }
+      } catch (e) {
+        out.message = (e.code === 403 ? Entra.denied('provision ' + app.name, 'Synchronization.ReadWrite.All', e, u.userPrincipalName).message : e.message) + ' Entra will still do it at its next provisioning cycle (usually within 40 minutes).';
+      }
+    } else out.message = a.remove ? 'Removed from the group: they can’t sign in to ' + app.name + ' with SSO any more.' : 'Added to the group: they can sign in to ' + app.name + ' with SSO (Entra provisions it at its next cycle, if provisioning is set up).';
+    Tickets.logEvent(ticket ? ticket.id : null, user.email, a.remove ? 'account_app_removed' : 'account_app_added', { email: u.userPrincipalName, app: app.name, provisioned: out.provisioned });
+    return out;
   },
 
   /** Settings → Test connection. */

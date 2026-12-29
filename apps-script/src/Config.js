@@ -57,6 +57,7 @@ const Settings = {
       msProtected: [],
       gProtectedGroups: [],
       gProtectedOUs: [],
+      msApps: [],
       pwpushEnabled: true,
       pwpushUrl: 'https://pwpush.com',
       pwpushDays: 2,
@@ -117,6 +118,17 @@ const Settings = {
       .filter(Boolean);
     for (const x of next.gProtectedOUs) if (x.charAt(0) !== '/') throw new Error('Off-limits OUs are paths starting with /, e.g. /Admins: ' + x);
     const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    // SSO apps (e.g. Amazon Business): "Name | group object ID | enterprise app object ID (optional)", one per line
+    next.msApps = (Array.isArray(next.msApps) ? next.msApps.map((x) => (typeof x === 'string' ? x : [x.name, x.groupId, x.appId || ''].join(' | '))) : String(next.msApps || '').split(/\n/))
+      .map((line) => String(line).trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name, groupId, appId] = line.split('|').map((x) => String(x || '').trim());
+        if (!name || !guid.test(groupId || '')) throw new Error('Each app line is: Name | group object ID | enterprise app object ID (optional). Check: ' + line);
+        if (appId && !guid.test(appId)) throw new Error('The enterprise app object ID for ' + name + ' should look like 00000000-0000-0000-0000-000000000000.');
+        return { name: name.slice(0, 60), groupId: groupId.toLowerCase(), appId: (appId || '').toLowerCase() };
+      });
+    if (new Set(next.msApps.map((x) => x.name.toLowerCase())).size !== next.msApps.length) throw new Error('Two apps have the same name.');
     for (const k of ['msTenantId', 'msClientId', 'msGroupId', 'msGoogleAppId', 'msDomain']) next[k] = String(next[k] || '').trim();
     next.msDomain = next.msDomain.toLowerCase().replace(/^@/, '');
     if (next.msTenantId && !guid.test(next.msTenantId) && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(next.msTenantId)) throw new Error('Tenant ID should look like 00000000-0000-0000-0000-000000000000 (Entra → Overview).');

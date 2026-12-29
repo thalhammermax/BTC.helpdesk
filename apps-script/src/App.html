@@ -641,6 +641,8 @@
       case 'google_group_added': return 'added ' + d.email + ' to the Google group ' + d.group;
       case 'google_group_removed': return 'removed ' + d.email + ' from the Google group ' + d.group;
       case 'google_ou_moved': return 'moved ' + d.email + ' from ' + d.from + ' to ' + d.to + ' in Google';
+      case 'account_app_added': return 'gave ' + d.email + ' access to ' + d.app + (d.provisioned ? ' (account set up)' : '');
+      case 'account_app_removed': return 'removed ' + d.app + ' access for ' + d.email;
       case 'account_signed_out': return 'signed ' + d.email + ' out everywhere (' + [d.microsoft ? 'Microsoft' : '', d.google ? 'Google' : ''].filter(Boolean).join(' and ') + ')';
       case 'account_reactivated': return 'reactivated ' + d.email + ' (' + [d.microsoft ? 'Microsoft sign-in on' : '', d.google ? 'unsuspended in Google' : ''].filter(Boolean).join(', ') + ')';
       case 'ms_mfa_reset': return 'reset MFA for ' + d.upn + (d.removed && d.removed.length ? ' (removed ' + d.removed.join(', ') + ')' : '') + (d.failed ? ', ' + d.failed + ' couldn’t be removed' : '') + (d.signedOut ? ', signed out everywhere' : '') + (d.tap ? ', issued a Temporary Access Pass' : '');
@@ -1754,7 +1756,7 @@
   function ssoMenuHtml(id) {
     return (
       '<div class="dd" id="' + id + '"><button type="button" class="btn sm" data-dd aria-haspopup="true" aria-expanded="false" title="Microsoft sign-in">🔐 SSO ▾</button>' +
-      '<div class="dd-menu card" hidden><button type="button" data-sso="password">🔁 Reset password…</button><button type="button" data-sso="mfa">📱 Reset MFA / authenticator…</button><button type="button" data-sso="signout">🍪 Sign out everywhere…</button>' + (S.boot.entra && S.boot.entra.googleAdmin ? '<button type="button" data-sso="google">👥 Google groups, OU & status…</button>' : '') + '</div></div>'
+      '<div class="dd-menu card" hidden><button type="button" data-sso="password">🔁 Reset password…</button><button type="button" data-sso="mfa">📱 Reset MFA / authenticator…</button><button type="button" data-sso="signout">🍪 Sign out everywhere…</button>' + (S.boot.entra && S.boot.entra.apps && S.boot.entra.apps.length ? '<button type="button" data-sso="apps">🧩 App access…</button>' : '') + (S.boot.entra && S.boot.entra.googleAdmin ? '<button type="button" data-sso="google">👥 Google groups, OU & status…</button>' : '') + '</div></div>'
     );
   }
   function wireSsoMenu(id, main, d, email) {
@@ -1781,9 +1783,62 @@
           if (b.dataset.sso === 'password') resetPasswordModal(main, d, email);
           else if (b.dataset.sso === 'google') googleModal(main, d, email);
           else if (b.dataset.sso === 'signout') signOutModal(main, d, email);
+          else if (b.dataset.sso === 'apps') appsModal(main, d, email);
           else resetMfaModal(main, d, email);
         }),
     );
+  }
+
+  /** App access: SSO apps from Settings (e.g. Amazon Business), given through their Entra groups. */
+  function appsModal(main, d, email) {
+    const form = modal('App access — ' + email, '<div id="ap"><p class="muted">⏳ Checking…</p></div>', null);
+    const box = $('#ap', form);
+    const err = (e) => {
+      const b = $('.error', form);
+      b.textContent = e.message || String(e);
+      b.hidden = false;
+    };
+    const load = async () => {
+      let p;
+      try {
+        p = await call('entraAppAccess', { email });
+      } catch (e) {
+        box.innerHTML = '';
+        return err(e);
+      }
+      box.innerHTML =
+        '<div class="small" style="margin-bottom:8px"><strong>' + esc(p.displayName) + '</strong> · ' + esc(p.upn) + '</div>' +
+        (p.protected ? '<p class="small overdue" style="margin:0 0 8px">🛡 ' + esc(p.protectedReason) + ': view only.</p>' : '') +
+        '<div class="gw-groups">' +
+        p.apps
+          .map(
+            (x) =>
+              '<div class="gw-group"><div style="min-width:0"><div>' + esc(x.name) + '</div><div class="small ' + (x.hasAccess ? '' : 'muted') + '">' + (x.hasAccess ? '✓ has access' : 'no access') + '</div></div>' +
+              (p.protected ? '' : x.hasAccess ? '<button type="button" class="btn sm" data-ap-remove="' + esc(x.name) + '">Remove</button>' : '<button type="button" class="btn primary sm" data-ap-add="' + esc(x.name) + '">Give access</button>') +
+              '</div>',
+          )
+          .join('') +
+        '</div><div id="ap-msg" class="hint" style="margin-top:10px">Giving access adds them to the app’s Entra group and sets up their account in the app. Noted ' + (tid(d) ? 'on this ticket.' : 'in the Activity log.') + '</div>';
+      const run = async (b, name, remove) => {
+        if (remove && !confirm('Remove ' + name + ' access for ' + p.upn + '?')) return;
+        $('.error', form).hidden = true;
+        const done = busy(b, remove ? 'Removing…' : 'Setting up…');
+        try {
+          const out = await call('entraSetAppAccess', { ticketId: tid(d), email: p.upn, app: name, remove });
+          toast((remove ? 'Removed ' : 'Gave ') + name + (remove ? ' access' : ' access'));
+          await load();
+          if (out.message) $('#ap-msg').innerHTML = (out.provisioned ? '✓ ' : '') + esc(out.message);
+          if (d.refresh) d.refresh();
+          else afterSso(main, d);
+        } catch (e) {
+          err(e);
+          done();
+        }
+      };
+      box.querySelectorAll('[data-ap-add]').forEach((b) => (b.onclick = () => run(b, b.dataset.apAdd, false)));
+      box.querySelectorAll('[data-ap-remove]').forEach((b) => (b.onclick = () => run(b, b.dataset.apRemove, true)));
+    };
+    load();
   }
 
   /** Sign out everywhere: revoke Microsoft sessions and reset Google sign-in cookies. */
@@ -3092,6 +3147,8 @@
       '<label class="field">Account domain<input name="msDomain" value="' + esc(s.msDomain || '') + '" placeholder="beth-tikvah.org"></label>' +
       '<div class="grid2"><label class="field">Group for new accounts (object ID)<input name="msGroupId" value="' + esc(s.msGroupId || '') + '" placeholder="the group assigned to the Google Workspace app"></label>' +
       '<label class="field">Google Workspace enterprise app (object ID)<input name="msGoogleAppId" value="' + esc(s.msGoogleAppId || '') + '" placeholder="for provision on demand"></label></div>' +
+      '<label class="field">SSO apps (e.g. Amazon Business)<textarea name="msApps" rows="3" spellcheck="false" placeholder="Amazon Business | group object ID | enterprise app object ID">' + esc((s.msApps || []).map((x) => [x.name, x.groupId, x.appId].filter(Boolean).join(' | ')).join('\n')) + '</textarea></label>' +
+      '<div class="hint" style="margin-top:-4px">One app per line: <span class="kw">Name | group object ID | enterprise app object ID</span>. The group is the one assigned to the app in Entra (Enterprise applications → the app → Users and groups); agents give access by adding people to it. Add the enterprise app’s object ID (its Overview page) to provision them in the app straight away instead of waiting up to 40 minutes.</div>' +
       '<label class="field">Google groups the help desk can’t change<textarea name="gProtectedGroups" rows="2" placeholder="one group email per line, e.g. admins@beth-tikvah.org">' + esc((s.gProtectedGroups || []).join('\n')) + '</textarea></label>' +
       '<label class="field">Google OUs the help desk can’t move people into or out of<textarea name="gProtectedOUs" rows="2" placeholder="one path per line, e.g. /Admins (sub-OUs included)">' + esc((s.gProtectedOUs || []).join('\n')) + '</textarea></label>' +
       '<div class="hint">🛡 The help desk never changes Microsoft <strong>Global Administrators</strong> (active, PIM-eligible or through a group) or Google <strong>super admins</strong>. If it can’t check, it refuses.</div>' +
@@ -3151,7 +3208,7 @@
         mailStartDate: f.mailStartDate.value.trim(),
         sla: {},
       };
-      Object.assign(patch, { msEnabled: f.msEnabled.checked, msTenantId: f.msTenantId.value.trim(), msClientId: f.msClientId.value.trim(), msDomain: f.msDomain.value.trim(), msGroupId: f.msGroupId.value.trim(), msGoogleAppId: f.msGoogleAppId.value.trim(), gProtectedGroups: f.gProtectedGroups.value, gProtectedOUs: f.gProtectedOUs.value });
+      Object.assign(patch, { msEnabled: f.msEnabled.checked, msTenantId: f.msTenantId.value.trim(), msClientId: f.msClientId.value.trim(), msDomain: f.msDomain.value.trim(), msGroupId: f.msGroupId.value.trim(), msGoogleAppId: f.msGoogleAppId.value.trim(), gProtectedGroups: f.gProtectedGroups.value, gProtectedOUs: f.gProtectedOUs.value, msApps: f.msApps.value });
       if (f.msSecretClear && f.msSecretClear.checked) patch.msClientSecret = '';
       else if (f.msClientSecret.value.trim()) patch.msClientSecret = f.msClientSecret.value.trim();
       if (f.pwpushTokenClear && f.pwpushTokenClear.checked) patch.pwpushToken = '';
@@ -3369,6 +3426,7 @@
         (E.ready ? btn('password', '🔁 Reset password…', hasMs && !lock) + btn('mfa', '📱 Reset MFA…', hasMs && !lock) : '') +
         btn('signout', '🍪 Sign out everywhere…', (hasMs || hasG) && !lock) +
         (E.googleAdmin ? btn('google', '👥 Google groups & OU…', hasG) : '') +
+        (E.ready && E.apps && E.apps.length ? btn('apps', '🧩 App access…', hasMs) : '') +
         ((msBlocked || gSusp) && !lock ? '<button type="button" class="btn primary sm" data-acc="react">Reactivate' + (msBlocked && gSusp ? ' in both' : msBlocked ? ' Microsoft sign-in' : ' in Google') + '</button>' : '') +
         '</div>' +
         '<h3 style="margin:18px 0 6px">Recent account actions</h3>' +
@@ -3385,6 +3443,7 @@
             else if (a === 'mfa') resetMfaModal(main, d, hasMs ? m.upn : p.email);
             else if (a === 'signout') signOutModal(main, d, hasMs ? m.upn : p.email);
             else if (a === 'google') googleModal(main, d, g.email);
+            else if (a === 'apps') appsModal(main, d, m.upn);
             else if (a === 'react') {
               if (!confirm('Reactivate ' + p.email + '?' + (msBlocked ? '\n• Turn Microsoft sign-in back on' : '') + (gSusp ? '\n• Unsuspend in Google Workspace' : ''))) return;
               const done = busy(b, 'Reactivating…');

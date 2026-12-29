@@ -37,6 +37,7 @@ hd.ctx.AdminDirectory = { Users: {
 };
 gAdm['ari.katz@beth-tikvah.org'].orgUnitPath = '/Board';
 const gGroups = { 'board@beth-tikvah.org': ['ari.katz@beth-tikvah.org'], 'all-staff@beth-tikvah.org': ['ari.katz@beth-tikvah.org'], 'religious-school@beth-tikvah.org': [], 'admins@beth-tikvah.org': [] };
+const appMembers = new Set();
 hd.ctx.UrlFetchApp = {
   fetch: (url, opts) => {
     const path = decodeURIComponent(String(url).replace('https://graph.microsoft.com/v1.0', ''));
@@ -44,6 +45,9 @@ hd.ctx.UrlFetchApp = {
     let m;
     if (/login\.microsoftonline/.test(url)) return ok(200, { access_token: 'tok', expires_in: 3600 });
     if (/^\/roleManagement\/|transitiveMemberOf/.test(path)) return ok(200, { value: [] });
+    if (/checkMemberGroups$/.test(path)) return ok(200, { value: JSON.parse(opts.payload).groupIds.filter((gid) => appMembers.has(gid)) });
+    if (method === 'delete' && /\/members\/[^/]+\/\$ref$/.test(path)) { appMembers.delete(path.split('/')[2]); return ok(204, null); }
+    if (method === 'post' && /\/members\/\$ref$/.test(path)) { appMembers.add(path.split('/')[2]); return ok(204, null); }
     const dir = [
             { id: 'd2', displayName: 'Ari Katz', surname: 'Katz', userPrincipalName: 'ari.katz@beth-tikvah.org', jobTitle: 'Board member', accountEnabled: true, createdDateTime: '2021-02-01T12:00:00Z' },
     ];
@@ -77,7 +81,7 @@ hd.ctx.UrlFetchApp = {
 
 // sample data
 hd.as('max.thalhammer@beth-tikvah.org');
-if (process.env.ENTRA) hd.api('saveSettings', { msEnabled: true, msTenantId: '00000000-0000-0000-0000-000000000001', msClientId: '00000000-0000-0000-0000-000000000002', msClientSecret: 'preview', msDomain: 'beth-tikvah.org', msGroupId: '00000000-0000-0000-0000-000000000003', msGoogleAppId: '00000000-0000-0000-0000-000000000004' });
+if (process.env.ENTRA) hd.api('saveSettings', { msEnabled: true, msTenantId: '00000000-0000-0000-0000-000000000001', msClientId: '00000000-0000-0000-0000-000000000002', msClientSecret: 'preview', msDomain: 'beth-tikvah.org', msGroupId: '00000000-0000-0000-0000-000000000003', msGoogleAppId: '00000000-0000-0000-0000-000000000004', msApps: 'Amazon Business | 00000000-0000-0000-0000-000000000005 | 00000000-0000-0000-0000-000000000006' });
 const team = hd.api('listTeams')[0];
 hd.api('saveUser', { email: 'rachel.cohen@beth-tikvah.org', name: 'Rachel Cohen', role: 'AGENT' });
 hd.api('saveUser', { email: 'david.levi@beth-tikvah.org', name: 'David Levi', role: 'AGENT' });

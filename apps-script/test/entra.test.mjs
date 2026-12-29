@@ -8,6 +8,8 @@ const AGENT = 'david.levi@beth-tikvah.org';
 const VP = 'vp@beth-tikvah.org';
 const G = '11111111-2222-3333-4444-555555555555';
 const SP = '99999999-8888-7777-6666-555555555555';
+const AMZ_G = 'abababab-0000-0000-0000-000000000001';
+const AMZ_SP = 'cdcdcdcd-0000-0000-0000-000000000002';
 const isoIn = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 
 /** A small fake of Microsoft sign-in, Graph and Password Pusher. */
@@ -104,6 +106,22 @@ function setup({ configure = true } = {}) {
         g.members.push(body['@odata.id'].split('/').pop());
         return res(204, null);
       }
+      if ((m = path.match(/^\/users\/(\w+)\/checkMemberGroups$/))) return res(200, { value: body.groupIds.filter((gid) => ((g.groupMembers || {})[gid] || []).includes(m[1])) });
+      if (method === 'post' && (m = path.match(/^\/groups\/([\w-]+)\/members\/\$ref$/)) && m[1] !== G) {
+        g.groupMembers = g.groupMembers || {};
+        const list = (g.groupMembers[m[1]] = g.groupMembers[m[1]] || []);
+        const id = body['@odata.id'].split('/').pop();
+        if (list.includes(id)) return res(400, { error: { code: 'Request_BadRequest', message: 'One or more added object references already exist for the following modified properties: members.' } });
+        list.push(id);
+        return res(204, null);
+      }
+      if (method === 'delete' && (m = path.match(/^\/groups\/([\w-]+)\/members\/(\w+)\/\$ref$/))) {
+        const list = (g.groupMembers || {})[m[1]] || [];
+        if (!list.includes(m[2])) return res(404, { error: { code: 'NotFound', message: 'not a member' } });
+        list.splice(list.indexOf(m[2]), 1);
+        return res(204, null);
+      }
+      if (path === '/servicePrincipals/' + AMZ_SP + '/synchronization/jobs') return res(200, { value: g.amzNoProvisioning ? [] : [{ id: 'amazon.job1', templateId: 'amazonBusiness' }] });
       if (path.startsWith('/groups/' + G)) return res(200, { displayName: 'Google Workspace users' });
       if (path === '/servicePrincipals/' + SP + '/synchronization/jobs') return res(200, { value: [{ id: 'gsuite.job1', templateId: 'gsuite', schedule: { state: 'Active' } }] });
       if (path.endsWith('/schema')) return res(200, { synchronizationRules: [{ id: 'rule-groups', sourceDirectoryName: 'Azure Active Directory', objectMappings: [{ sourceObjectName: 'Group' }] }, { id: 'rule-users', sourceDirectoryName: 'Azure Active Directory', objectMappings: [{ sourceObjectName: 'User' }] }] });
@@ -753,4 +771,56 @@ test('Accounts page: search people across Microsoft and Google, see one person, 
   hd.as(VP);
   assert.throws(() => hd.api('accountSearch', { q: 'Katz' }));
   assert.throws(() => hd.api('accountPerson', { email: 'noa.katz@beth-tikvah.org' }));
+});
+
+test('SSO apps (Amazon Business): give and remove access through the Entra group, provision on demand, safeguard, settings', () => {
+  const { hd, g, t } = setup();
+  g.users.push({ id: 'u91', displayName: 'Noa Katz', userPrincipalName: 'noa.k@beth-tikvah.org', mail: 'noa.k@beth-tikvah.org', accountEnabled: true });
+  g.users.push({ id: 'uadmin', displayName: 'Boss', userPrincipalName: 'boss@beth-tikvah.org', mail: 'boss@beth-tikvah.org', accountEnabled: true });
+  hd.as(ADMIN);
+  assert.throws(() => hd.api('saveSettings', { msApps: 'Amazon Business | not-a-guid' }), /Name \| group object ID/);
+  assert.throws(() => hd.api('saveSettings', { msApps: 'A | ' + AMZ_G + '\na | ' + AMZ_G }), /same name/);
+  hd.api('saveSettings', { msApps: 'Amazon Business | ' + AMZ_G.toUpperCase() + ' | ' + AMZ_SP + '\nZoom | ' + G });
+  assert.equal(JSON.stringify(hd.api('getSettings').msApps), JSON.stringify([{ name: 'Amazon Business', groupId: AMZ_G, appId: AMZ_SP }, { name: 'Zoom', groupId: G.toLowerCase(), appId: '' }]));
+  hd.as(AGENT);
+  assert.equal(JSON.stringify(hd.api('bootstrap', {}).entra.apps), JSON.stringify(['Amazon Business', 'Zoom']));
+
+  let a = hd.api('entraAppAccess', { email: 'noa.k@beth-tikvah.org' });
+  assert.equal(JSON.stringify(a.apps.map((x) => [x.name, x.hasAccess, x.instant])), JSON.stringify([['Amazon Business', false, true], ['Zoom', false, false]]));
+
+  // give access: added to the group, then provisioned on demand (retried while Entra catches up)
+  const before = g.onDemand.length;
+  const out = hd.api('entraSetAppAccess', { ticketId: t.id, email: 'noa.k@beth-tikvah.org', app: 'amazon business' });
+  assert.equal(JSON.stringify(g.groupMembers[AMZ_G]), JSON.stringify(['u91']));
+  assert.ok(g.onDemand.length > before);
+  assert.equal(g.onDemand[g.onDemand.length - 1].parameters[0].subjects[0].objectId, 'u91');
+  assert.equal(out.provisioned, true);
+  assert.match(out.message, /Amazon Business/);
+  assert.equal(hd.api('entraAppAccess', { email: 'noa.k@beth-tikvah.org' }).apps[0].hasAccess, true);
+  // again: already in the group is fine
+  hd.api('entraSetAppAccess', { email: 'noa.k@beth-tikvah.org', app: 'Amazon Business' });
+  // remove
+  const r = hd.api('entraSetAppAccess', { email: 'noa.k@beth-tikvah.org', app: 'Amazon Business', remove: true });
+  assert.equal(g.groupMembers[AMZ_G].length, 0);
+  assert.equal(r.app, 'Amazon Business');
+  const ev = hd.api('getTicket', { id: t.id }).events.filter((e) => /^account_app_/.test(e.type));
+  assert.equal(ev.length, 1, 'the ticket action is on the ticket');
+  hd.as(ADMIN);
+  const log = hd.api('activityLog', { kind: 'accounts' }).items.filter((e) => /^account_app_/.test(e.type));
+  assert.equal(JSON.stringify(log.map((e) => e.type)), JSON.stringify(['account_app_removed', 'account_app_added', 'account_app_added']));
+  hd.as(AGENT);
+
+  // an app without provisioning in Entra: just the group, with a note
+  g.amzNoProvisioning = true;
+  hd.as(ADMIN);
+  hd.api('saveSettings', { msApps: 'Amazon Business | ' + AMZ_G + ' | ' + AMZ_SP });
+  hd.as(AGENT);
+  const np = hd.api('entraSetAppAccess', { email: 'noa.k@beth-tikvah.org', app: 'Amazon Business' });
+  assert.match(np.message, /no automatic provisioning.*first sign in/);
+
+  // safeguard and unknown apps
+  assert.throws(() => hd.api('entraSetAppAccess', { email: 'boss@beth-tikvah.org', app: 'Amazon Business' }), /won’t give Amazon Business access .* Global Administrator/);
+  assert.throws(() => hd.api('entraSetAppAccess', { email: 'noa.k@beth-tikvah.org', app: 'Slack' }), /No app called/);
+  hd.as(VP);
+  assert.throws(() => hd.api('entraSetAppAccess', { email: 'noa.k@beth-tikvah.org', app: 'Amazon Business' }));
 });

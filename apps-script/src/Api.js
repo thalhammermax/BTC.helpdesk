@@ -30,6 +30,8 @@ const Api = {
     entraReactivate: 'staff',
     entraSignOut: 'staff',
     accountSearch: 'staff',
+    entraAppAccess: 'staff',
+    entraSetAppAccess: 'staff',
     accountPerson: 'staff',
     entraLink: 'staff',
     entraUnlink: 'staff',
@@ -81,7 +83,7 @@ const Api = {
     jiraCancel: 'owner',
     jiraForget: 'owner',
   },
-  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink', 'entraReactivate', 'entraSignOut', 'googleAddGroup', 'googleRemoveGroup', 'googleMoveOU'],
+  WRITES: ['createTicket', 'reply', 'updateTicket', 'bulkUpdate', 'mergeTicket', 'saveCanned', 'deleteCanned', 'saveUser', 'saveTeam', 'deleteTeam', 'saveCategory', 'deleteCategory', 'saveRule', 'deleteRule', 'reorderRules', 'saveSettings', 'saveOwners', 'submitRequest', 'adminRequestTypes', 'saveRequestType', 'deleteRequestType', 'moveRequestType', 'addTask', 'updateTask', 'deleteTask', 'logSos', 'pushPassword', 'entraCreate', 'entraResetPassword', 'entraResetMfa', 'entraLink', 'entraUnlink', 'entraReactivate', 'entraSignOut', 'entraSetAppAccess', 'googleAddGroup', 'googleRemoveGroup', 'googleMoveOU'],
 
   dispatch(method, args) {
     const need = Api.ACCESS[method];
@@ -196,7 +198,7 @@ const Api = {
         defaultTeamId: staff ? Settings.get().defaultTeamId : '',
         requestTypes: Forms.available(user).map((t) => ({ id: t.id, name: t.name, description: t.description, icon: t.icon })),
         sos: staff && Settings.get().sosEnabled ? { url: Settings.get().sosUrl, message: Settings.get().sosMessage || HD.SOS_MESSAGE } : null,
-        entra: staff ? { ready: Entra.config().ready, google: !!Entra.config().googleAppId, googleAdmin: typeof AdminDirectory !== 'undefined' } : null,
+        entra: staff ? { ready: Entra.config().ready, google: !!Entra.config().googleAppId, googleAdmin: typeof AdminDirectory !== 'undefined', apps: Entra.apps().map((x) => x.name) } : null,
         pwpush: staff ? (({ enabled, url, days, views }) => ({ enabled, url, days, views }))(PwPush.config()) : null,
       };
     },
@@ -751,6 +753,12 @@ const Api = {
     },
     entraSignOut(user, a) {
       return Entra.signOut(user, a);
+    },
+    entraAppAccess(user, a) {
+      return Entra.appAccess(user, a);
+    },
+    entraSetAppAccess(user, a) {
+      return Entra.setAppAccess(user, a);
     },
     accountSearch(user, a) {
       return Entra.search(user, a);
