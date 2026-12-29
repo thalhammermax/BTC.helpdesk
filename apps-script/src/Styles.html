@@ -248,6 +248,16 @@ table.list tr.clickable { cursor: pointer; }
 .acc-row:last-child { border-bottom: 0; }
 .acc-row:hover, .acc-row.active { background: var(--hover, rgba(42, 120, 214, .06)); }
 .acc-pills { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.au-card { padding: 14px 16px; }
+.au-head { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.au-head input { margin-top: 3px; }
+.au-head > span { display: flex; flex-direction: column; gap: 2px; }
+.au-body { margin: 10px 0 0 26px; display: grid; gap: 8px; }
+.au-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.au-days { width: 64px; text-align: center; }
+.au-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.au-stat { padding: 12px 14px; }
+.au-num { font-size: 26px; font-weight: 700; line-height: 1.1; }
 .act-row { display: grid; grid-template-columns: 150px 1fr minmax(0, 260px); gap: 4px 14px; padding: 9px 14px; border-bottom: 1px solid var(--line); align-items: baseline; }
 .act-row:last-child { border-bottom: 0; }
 .act-ticket { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

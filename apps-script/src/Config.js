@@ -41,6 +41,9 @@ const Settings = {
         LOW: { firstResponseHours: 24, resolutionHours: 168 },
       },
       autoCloseDays: 7,
+      pendingReminderDays: 5,
+      pendingResolveDays: 3,
+      pendingReminderMessage: '',
       // Password Pusher links for agents
       // Splashtop SOS: a button that adds download-and-code instructions to the reply
       sosEnabled: true,
@@ -104,6 +107,9 @@ const Settings = {
     if (next.helpdeskAddress && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next.helpdeskAddress)) throw new Error('Help desk address is not a valid email address.');
     if (next.mailStartDate && !/^\d{4}\/\d{2}\/\d{2}$/.test(next.mailStartDate)) throw new Error('Mail start date must look like 2026/12/31.');
     next.autoCloseDays = Math.max(0, Number(next.autoCloseDays) || 0);
+    next.pendingReminderDays = Math.min(365, Math.max(0, Math.round(Number(next.pendingReminderDays)) || 0));
+    next.pendingResolveDays = Math.min(365, Math.max(0, Math.round(Number(next.pendingResolveDays)) || 0));
+    next.pendingReminderMessage = String(next.pendingReminderMessage || '').slice(0, 2000);
     next.pwpushUrl = String(next.pwpushUrl || 'https://pwpush.com').trim().replace(/\/+$/, '');
     if (!/^https:\/\/[a-z0-9.-]+(:\d+)?(\/[^\s]*)?$/i.test(next.pwpushUrl)) throw new Error('Password Pusher address must start with https://');
     next.pwpushDays = Math.min(90, Math.max(1, Math.round(Number(next.pwpushDays)) || 2));

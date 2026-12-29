@@ -68,6 +68,7 @@ const Api = {
     reorderRules: 'admin',
     testRules: 'admin',
     getSettings: 'admin',
+    automationStatus: 'admin',
     saveSettings: 'admin',
     mailLog: 'admin',
     activityLog: 'admin',
@@ -652,6 +653,9 @@ const Api = {
       };
     },
 
+    automationStatus() {
+      return Maintenance.status();
+    },
     getSettings() {
       const s = Settings.get();
       return Object.assign({}, s, {
@@ -662,6 +666,7 @@ const Api = {
         pwpushTokenSet: PwPush.config().tokenSet,
         msSecretSet: Entra.config().secretSet,
         sosDefaultMessage: HD.SOS_MESSAGE,
+        pendingDefaultMessage: Maintenance.PENDING_DEFAULT,
         deploymentUrl: ScriptApp.getService().getUrl() || '',
       });
     },

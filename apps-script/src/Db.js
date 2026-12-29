@@ -5,7 +5,7 @@
 const Db = {
   SCHEMA: {
     Tickets: {
-      cols: ['id', 'subject', 'status', 'priority', 'channel', 'requesterEmail', 'requesterName', 'assigneeEmail', 'teamId', 'categoryId', 'tags', 'watchers', 'createdAt', 'updatedAt', 'firstResponseAt', 'firstResponseDue', 'resolutionDue', 'resolvedAt', 'closedAt', 'description', 'sourceUrl', 'autoRules', 'gmailThreadId', 'refs', 'mergedInto', 'slaNotified', 'lastReplyBy', 'slaOverride', 'externalKey', 'ref', 'typeId', 'answers'],
+      cols: ['id', 'subject', 'status', 'priority', 'channel', 'requesterEmail', 'requesterName', 'assigneeEmail', 'teamId', 'categoryId', 'tags', 'watchers', 'createdAt', 'updatedAt', 'firstResponseAt', 'firstResponseDue', 'resolutionDue', 'resolvedAt', 'closedAt', 'description', 'sourceUrl', 'autoRules', 'gmailThreadId', 'refs', 'mergedInto', 'slaNotified', 'lastReplyBy', 'slaOverride', 'externalKey', 'ref', 'typeId', 'answers', 'followUpAt'],
       json: ['tags', 'watchers', 'refs', 'slaOverride', 'answers'],
       num: ['id', 'mergedInto'],
       bool: ['slaNotified'],

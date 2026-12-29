@@ -299,11 +299,97 @@ const Links = {
 };
 
 const Maintenance = {
+  PENDING_DEFAULT: 'Hi {name},\n\nWe haven’t heard back from you about “{subject}”. Is there any update, or is everything working now?\n\nJust reply to this email to let us know. If we don’t hear from you in {resolve_days} days, we’ll mark this ticket as resolved (you can always reply to reopen it).',
+
+  /**
+   * Pending tickets: after N quiet days, ask the requester for an update (a reply on the ticket, emailed to them).
+   * If nothing happens on the ticket for M more days, resolve it. Any activity (a reply, a note, a change)
+   * starts the count again; a requester reply moves the ticket back to Open anyway.
+   */
+  pendingFollowUps(s, now, dry) {
+    const out = { asked: 0, resolved: 0, waiting: 0, pending: 0 };
+    const props = PropertiesService.getScriptProperties();
+    if (!s.pendingReminderDays) {
+      if (!dry) props.deleteProperty('PENDING_AUTOMATION_SINCE');
+      return out;
+    }
+    // count from when the automation was switched on, so old pending tickets aren't all chased at once
+    let since = props.getProperty('PENDING_AUTOMATION_SINCE');
+    if (!since) {
+      since = now.toISOString();
+      if (!dry) props.setProperty('PENDING_AUTOMATION_SINCE', since);
+    }
+    const ask = new Date(now.getTime() - s.pendingReminderDays * 86400000).toISOString();
+    const give = new Date(now.getTime() - (s.pendingResolveDays || 0) * 86400000).toISOString();
+    for (const t of Db.table('Tickets').filter((x) => x.status === 'PENDING')) {
+      out.pending++;
+      const last = [t.updatedAt || t.createdAt, since].sort().pop();
+      const asked = t.followUpAt && t.followUpAt >= last; // nothing has happened since we asked
+      if (!asked) {
+        if (last >= ask) continue;
+        if (!dry) Notify.safe(() => Maintenance.askForUpdate(s, t));
+        out.asked++;
+      } else if (s.pendingResolveDays && t.followUpAt < give) {
+        if (!dry) {
+          Tickets.update(t.id, { email: '' }, { status: 'RESOLVED' });
+          Tickets.logEvent(t.id, '', 'auto_resolved', { days: s.pendingResolveDays });
+        }
+        out.resolved++;
+      } else out.waiting++;
+    }
+    return out;
+  },
+
+  askForUpdate(s, t) {
+    const first = Notify.firstName(t.requesterName || '') || 'there';
+    const body = String(s.pendingReminderMessage || Maintenance.PENDING_DEFAULT)
+      .replace(/\{name\}/g, first)
+      .replace(/\{subject\}/g, t.subject)
+      .replace(/\{ticket\}/g, Settings.ref(t.id))
+      .replace(/\{resolve_days\}/g, String(s.pendingResolveDays || ''));
+    const now = Db.now();
+    const from = { email: Settings.mailbox(), name: s.helpdeskName };
+    const msg = Db.table('Messages').insert({ id: Db.newId(), ticketId: t.id, createdAt: now, authorEmail: from.email, authorName: from.name, internal: false, channel: 'AUTO', body, emailMessageId: '', attachments: [] });
+    // the same instant for both, so "nothing since we asked" holds until something really happens
+    const ticket = Db.table('Tickets').update(t.id, { updatedAt: now, followUpAt: now });
+    Tickets.logEvent(t.id, '', 'pending_reminder', { days: s.pendingReminderDays });
+    const sent = Notify.requesterReply(ticket, msg, from);
+    if (sent) Db.table('Messages').update(msg.id, { emailMessageId: sent });
+  },
+
+  /** Automations page: what would happen at the next hourly run (changes nothing), and recent automatic actions. */
+  status() {
+    const s = Settings.get();
+    const now = new Date();
+    const p = Maintenance.pendingFollowUps(s, now, true);
+    const cutoff = s.autoCloseDays ? new Date(now.getTime() - s.autoCloseDays * 86400000).toISOString() : '';
+    const resolved = Db.table('Tickets').filter((x) => x.status === 'RESOLVED');
+    const tickets = {};
+    Db.table('Tickets').all().forEach((t) => (tickets[t.id] = t));
+    const recent = Db.table('Events')
+      .all()
+      .filter((e) => e.type === 'pending_reminder' || e.type === 'auto_resolved' || (e.type === 'status' && e.data && e.data.reason === 'auto-close'))
+      .reverse()
+      .slice(0, 15)
+      .map((e) => ({ at: e.at, type: e.type, data: e.data || {}, ticketId: e.ticketId, ticketRef: tickets[e.ticketId] ? Settings.ref(e.ticketId) : '', subject: tickets[e.ticketId] ? tickets[e.ticketId].subject : '' }));
+    return {
+      pending: p.pending,
+      toAsk: p.asked,
+      waitingForReply: p.waiting,
+      toResolve: p.resolved,
+      since: PropertiesService.getScriptProperties().getProperty('PENDING_AUTOMATION_SINCE') || '',
+      resolvedOpen: resolved.length,
+      toClose: cutoff ? resolved.filter((t) => t.resolvedAt && t.resolvedAt < cutoff).length : 0,
+      recent,
+    };
+  },
+
   run() {
     const s = Settings.get();
     const now = new Date();
     let closed = 0;
     let reminded = 0;
+    const pending = Maintenance.pendingFollowUps(s, now);
     if (s.autoCloseDays) {
       const cutoff = new Date(now.getTime() - s.autoCloseDays * 86400000).toISOString();
       for (const t of Db.table('Tickets').filter((x) => x.status === 'RESOLVED' && x.resolvedAt && x.resolvedAt < cutoff)) {
@@ -331,7 +417,7 @@ const Maintenance = {
         .forEach((row) => sh.deleteRow(row));
       Db.reset();
     }
-    return { closed, reminded };
+    return { closed, reminded, asked: pending.asked, autoResolved: pending.resolved };
   },
 };
 

@@ -669,3 +669,93 @@ test('staff emails carry the whole conversation and reply to a tagged help desk 
   hd.ctx.processInbox();
   assert.deepEqual([...(hd.api('getTicket', { id: 2 }).ticket.watchers || [])], []);
 });
+
+test('pending automation: ask for an update after 5 quiet days, resolve after 3 more, any activity restarts the count', () => {
+  const hd = fresh();
+  hd.as(AGENT2);
+  const t = hd.api('createTicket', { subject: 'Scanner', description: 'won’t scan', requesterEmail: BOB, assigneeEmail: AGENT2 });
+  hd.api('reply', { ticketId: t.id, body: 'Can you try restarting it?' });
+  assert.equal(hd.api('getTicket', { id: t.id }).ticket.status, 'PENDING');
+  const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
+  const run = () => hd.ctx.hourlyMaintenance();
+
+  // switched on just now: an old quiet ticket isn't chased straight away, only 5 days after switching on
+  hd.g(`Db.table('Tickets').update(${t.id}, { updatedAt: '${daysAgo(40)}' })`);
+  assert.equal(run().asked, 0);
+  hd.props.set('PENDING_AUTOMATION_SINCE', daysAgo(10)); // pretend it was switched on 10 days ago
+  // not quiet long enough yet
+  hd.g(`Db.table('Tickets').update(${t.id}, { updatedAt: '${daysAgo(4)}' })`);
+  assert.equal(run().asked, 0);
+
+  // 6 quiet days: asked once, as a reply on the ticket emailed to the requester
+  hd.g(`Db.table('Tickets').update(${t.id}, { updatedAt: '${daysAgo(6)}' })`);
+  const n = hd.gmail.sent.length;
+  assert.equal(run().asked, 1);
+  const mail = hd.gmail.sent.slice(n).filter((s) => (s.parsed.headers.to || '').includes(BOB));
+  assert.equal(mail.length, 1);
+  assert.match(mail[0].parsed.text, /any update.*\n?[\s\S]*3 days/);
+  let d = hd.api('getTicket', { id: t.id });
+  assert.equal(d.ticket.status, 'PENDING');
+  assert.equal(d.messages[d.messages.length - 1].channel, 'AUTO');
+  assert.ok(d.events.some((e) => e.type === 'pending_reminder'));
+  assert.deepEqual([run().asked, run().autoResolved], [0, 0], 'asks only once, and waits');
+
+  // 3 more quiet days → resolved (the requester gets the usual "resolved" email)
+  const asked = daysAgo(3.5);
+  hd.g(`Db.table('Tickets').update(${t.id}, { updatedAt: '${asked}', followUpAt: '${asked}' })`);
+  assert.equal(run().autoResolved, 1);
+  d = hd.api('getTicket', { id: t.id });
+  assert.equal(d.ticket.status, 'RESOLVED');
+  assert.ok(d.events.some((e) => e.type === 'auto_resolved'));
+  assert.ok(sentTo(hd, BOB).some((s) => /resolved/.test(s.parsed.text)));
+
+  // activity after asking restarts the count: an internal note → not resolved, asked again later
+  const t2 = hd.api('createTicket', { subject: 'Mouse', description: 'broken', requesterEmail: ANA, assigneeEmail: AGENT2 });
+  hd.api('reply', { ticketId: t2.id, body: 'Is it the wireless one?' });
+  hd.g(`Db.table('Tickets').update(${t2.id}, { updatedAt: '${daysAgo(6)}' })`);
+  assert.equal(run().asked, 1);
+  hd.api('reply', { ticketId: t2.id, body: 'Checked with the office, waiting on Ana.', internal: true });
+  hd.g(`Db.table('Tickets').update(${t2.id}, { followUpAt: '${daysAgo(4)}' })`);
+  assert.equal(run().autoResolved, 0);
+  assert.equal(hd.api('getTicket', { id: t2.id }).ticket.status, 'PENDING');
+
+  // the requester replying moves it back to Open, so nothing more happens
+  hd.as(ANA);
+  hd.api('reply', { ticketId: t2.id, body: 'Yes, the wireless one.' });
+  hd.as(AGENT2);
+  assert.equal(hd.api('getTicket', { id: t2.id }).ticket.status, 'OPEN');
+
+  // turned off
+  hd.as(ADMIN);
+  hd.api('saveSettings', { pendingReminderDays: 0 });
+  hd.as(AGENT2);
+  hd.api('reply', { ticketId: t2.id, body: 'Try new batteries.' });
+  hd.g(`Db.table('Tickets').update(${t2.id}, { updatedAt: '${daysAgo(30)}' })`);
+  assert.equal(run().asked, 0);
+});
+
+test('automations page: status counts what the next run would do, without doing it; admins only', () => {
+  const hd = fresh();
+  hd.as(AGENT2);
+  const t = hd.api('createTicket', { subject: 'Laptop', description: 'slow', requesterEmail: BOB, assigneeEmail: AGENT2 });
+  hd.api('reply', { ticketId: t.id, body: 'Any better after the update?' });
+  hd.props.set('PENDING_AUTOMATION_SINCE', new Date(Date.now() - 30 * 86400000).toISOString());
+  const sixDays = new Date(Date.now() - 6 * 86400000).toISOString();
+  hd.g("Db.table('Tickets').update(" + t.id + ", { updatedAt: '" + sixDays + "' })");
+  assert.throws(() => hd.api('automationStatus'), /administrators/);
+  hd.as(ADMIN);
+  const n = hd.gmail.sent.length;
+  const st = hd.api('automationStatus');
+  assert.equal(JSON.stringify([st.pending, st.toAsk, st.waitingForReply, st.toResolve]), JSON.stringify([1, 1, 0, 0]));
+  assert.equal(hd.gmail.sent.length, n, 'the status check sends nothing');
+  assert.equal(hd.api('getTicket', { id: t.id }).ticket.followUpAt || '', '');
+  hd.ctx.hourlyMaintenance();
+  const st2 = hd.api('automationStatus');
+  assert.equal(JSON.stringify([st2.toAsk, st2.waitingForReply]), JSON.stringify([0, 1]));
+  assert.equal(st2.recent[0].type, 'pending_reminder');
+  // the page saves partial settings
+  hd.api('saveSettings', { pendingReminderDays: 7, pendingResolveDays: 0, autoCloseDays: 14 });
+  const s = hd.api('getSettings');
+  assert.equal(JSON.stringify([s.pendingReminderDays, s.pendingResolveDays, s.autoCloseDays]), JSON.stringify([7, 0, 14]));
+  assert.ok(s.pendingDefaultMessage.includes('{resolve_days}'));
+});

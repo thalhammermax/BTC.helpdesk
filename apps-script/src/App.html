@@ -270,6 +270,7 @@
       if (isAdmin()) {
         nav += item('admin-categories', {}, 'Categories', r.page === 'admin-categories');
         nav += item('admin-settings', {}, 'Settings', r.page === 'admin-settings');
+        nav += item('admin-automations', {}, 'Automations', r.page === 'admin-automations');
         nav += item('admin-mail', {}, 'Mail log', r.page === 'admin-mail');
         nav += item('admin-activity', {}, 'Activity log', r.page === 'admin-activity');
       }
@@ -641,6 +642,8 @@
       case 'google_group_added': return 'added ' + d.email + ' to the Google group ' + d.group;
       case 'google_group_removed': return 'removed ' + d.email + ' from the Google group ' + d.group;
       case 'google_ou_moved': return 'moved ' + d.email + ' from ' + d.from + ' to ' + d.to + ' in Google';
+      case 'pending_reminder': return 'asked the requester for an update (pending ' + d.days + ' days)';
+      case 'auto_resolved': return 'resolved the ticket automatically (no reply ' + d.days + ' days after asking for an update)';
       case 'account_app_added': return 'gave ' + d.email + ' access to ' + d.app + (d.provisioned ? ' (account set up)' : '');
       case 'account_app_removed': return 'removed ' + d.app + ' access for ' + d.email;
       case 'account_signed_out': return 'signed ' + d.email + ' out everywhere (' + [d.microsoft ? 'Microsoft' : '', d.google ? 'Google' : ''].filter(Boolean).join(' and ') + ')';
@@ -678,7 +681,7 @@
         (m, i) =>
           i === 0 && d.request ? requestCardHtml(d, m, t) :
           '<div class="msg' + (m.internal ? ' internal' : '') + (m.fromStaff && !m.internal ? ' staff' : '') + '"><div class="msg-head"><span><strong>' + esc(m.authorName) + '</strong> ' +
-          (m.internal ? '· internal note' : i === 0 ? '· opened via ' + esc(label(m.channel)) : m.channel === 'EMAIL' ? '· by email' : '') + '</span><span title="' + esc(when(m.createdAt)) + '">' + esc(ago(m.createdAt)) +
+          (m.internal ? '· internal note' : i === 0 ? '· opened via ' + esc(label(m.channel)) : m.channel === 'EMAIL' ? '· by email' : m.channel === 'AUTO' ? '· automatic' : '') + '</span><span title="' + esc(when(m.createdAt)) + '">' + esc(ago(m.createdAt)) +
           '</span></div><div class="msg-body">' + esc(m.body) + '</div>' + attachmentsHtml(t.id, m.attachments) + '</div>',
       )
       .join('');
@@ -3121,7 +3124,7 @@
       '<div class="hint">Leave as is to keep the default: the owners. Clear it to turn these emails off. Every staff email sent (or failed) is listed in the Mail log.</div>' +
       '<label class="check"><input type="checkbox" name="archiveProcessedMail"' + (s.archiveProcessedMail ? ' checked' : '') + '> Archive processed mail out of the inbox (it stays under the “' + esc(s.processedLabel) + '” label)</label>' +
       '<label class="field">Ignore mail received before (yyyy/mm/dd)<input name="mailStartDate" value="' + esc(s.mailStartDate) + '" placeholder="2026/12/24" style="max-width:160px"></label>' +
-      '<label class="field">Auto-close resolved tickets after (days, 0 = never)<input name="autoCloseDays" inputmode="numeric" value="' + s.autoCloseDays + '" style="max-width:120px"></label>' +
+      '<div class="hint">Follow-ups, auto-resolve and auto-close are on the <a href="#" data-go-automations>Automations</a> page.</div>' +
       '</div>' +
       '<div class="card"><h2>Splashtop SOS</h2><div class="stack">' +
       '<label class="check"><input type="checkbox" name="sosEnabled"' + (s.sosEnabled !== false ? ' checked' : '') + '> Show the 🛟 SOS button in the agent reply box</label>' +
@@ -3171,6 +3174,10 @@
       '</div></div>' +
       '<div class="card"><h2>SLA targets (hours)</h2><table class="list"><thead><tr><th>Priority</th><th>First response</th><th>Resolution</th></tr></thead><tbody>' + sla + '</tbody></table><div class="hint" style="margin-top:6px">Calendar hours. 0 = no target. Overdue tickets are flagged and the assignee (or team) gets one reminder email.</div></div>' +
       '<div><button class="btn primary" type="submit">Save settings</button></div></form>';
+    $$('[data-go-automations]', main).forEach((x) => (x.onclick = (e) => {
+      e.preventDefault();
+      go('admin-automations');
+    }));
     $('#ms-test').onclick = async () => {
       const done = busy($('#ms-test'), 'Testing…');
       const out = $('#ms-test-out');
@@ -3197,7 +3204,6 @@
         assignOnAgentComment: f.assignOnAgentComment.checked,
         alwaysNotify: f.alwaysNotify.value,
         archiveProcessedMail: f.archiveProcessedMail.checked,
-        autoCloseDays: f.autoCloseDays.value,
         sosEnabled: f.sosEnabled.checked,
         sosUrl: f.sosUrl.value.trim(),
         sosMessage: f.sosMessage.value,
@@ -3496,6 +3502,78 @@
           }),
       );
     }
+  };
+
+  /** Automations: timed rules that run every hour (pending follow-up → auto-resolve → auto-close). */
+  PAGES['admin-automations'] = async (main, r, current) => {
+    const [s, st] = await Promise.all([call('getSettings'), call('automationStatus')]);
+    if (!current()) return;
+    const num = (name, v, on) => '<input name="' + name + '" inputmode="numeric" value="' + (v || '') + '" class="au-days"' + (on ? '' : ' disabled') + ' aria-label="days">';
+    const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+    const askOn = s.pendingReminderDays > 0;
+    const resOn = s.pendingResolveDays > 0;
+    const closeOn = s.autoCloseDays > 0;
+    main.innerHTML =
+      '<div class="topline"><h1>Automations</h1></div>' +
+      '<p class="muted">These run by themselves every hour. Changes apply from the next run. Every automatic action is noted on the ticket.</p>' +
+      '<form id="au-f" class="stack" style="max-width:760px">' +
+      // 1. follow-up
+      '<div class="card au-card"><label class="au-head"><input type="checkbox" name="askOn"' + (askOn ? ' checked' : '') + '><span><strong>Ask for an update on quiet Pending tickets</strong><span class="muted small">When we’re waiting on the requester and nothing has happened, ask them how it’s going.</span></span></label>' +
+      '<div class="au-body"><div class="au-line">After ' + num('pendingReminderDays', s.pendingReminderDays || 5, askOn) + ' days Pending with no activity, reply to the requester with:</div>' +
+      '<textarea name="pendingReminderMessage" rows="6" placeholder="' + esc(s.pendingDefaultMessage) + '"' + (askOn ? '' : ' disabled') + '>' + esc(s.pendingReminderMessage || '') + '</textarea>' +
+      '<div class="hint">Leave blank for the default shown. Codes: <span class="kw">{name}</span> first name, <span class="kw">{subject}</span>, <span class="kw">{ticket}</span> ticket number, <span class="kw">{resolve_days}</span>. It’s added to the ticket as a reply and emailed to the requester and anyone CC’d. Any activity on the ticket restarts the count; a reply from the requester moves it back to Open.</div></div></div>' +
+      // 2. auto-resolve
+      '<div class="card au-card"><label class="au-head"><input type="checkbox" name="resOn"' + (resOn ? ' checked' : '') + (askOn ? '' : ' disabled') + '><span><strong>Resolve it if they still don’t reply</strong><span class="muted small">Needs the update request above. The requester gets the usual “resolved” email and can reply to reopen.</span></span></label>' +
+      '<div class="au-body"><div class="au-line">Resolve ' + num('pendingResolveDays', s.pendingResolveDays || 3, askOn && resOn) + ' days after asking, if nothing has happened on the ticket since.</div></div></div>' +
+      // 3. auto-close
+      '<div class="card au-card"><label class="au-head"><input type="checkbox" name="closeOn"' + (closeOn ? ' checked' : '') + '><span><strong>Close resolved tickets</strong><span class="muted small">Closed tickets can’t be reopened by replying; a reply starts a new ticket instead.</span></span></label>' +
+      '<div class="au-body"><div class="au-line">Close tickets ' + num('autoCloseDays', s.autoCloseDays || 7, closeOn) + ' days after they were resolved.</div></div></div>' +
+      '<div class="row"><button class="btn primary">Save</button><span class="hint" id="au-saved"></span></div></form>' +
+      // status
+      '<h2 style="margin:22px 0 8px">Right now</h2><div class="au-stats">' +
+      '<div class="card au-stat"><div class="au-num">' + st.pending + '</div><div class="small muted">Pending tickets</div></div>' +
+      '<div class="card au-stat"><div class="au-num">' + st.toAsk + '</div><div class="small muted">' + (askOn ? 'will be asked for an update at the next run' : 'would be asked (off)') + '</div></div>' +
+      '<div class="card au-stat"><div class="au-num">' + st.waitingForReply + '</div><div class="small muted">asked, waiting for a reply</div></div>' +
+      '<div class="card au-stat"><div class="au-num">' + st.toResolve + '</div><div class="small muted">' + (askOn && resOn ? 'will be resolved at the next run' : 'would be resolved (off)') + '</div></div>' +
+      '<div class="card au-stat"><div class="au-num">' + st.toClose + '</div><div class="small muted">' + (closeOn ? 'resolved tickets will be closed at the next run' : 'would be closed (off)') + ' (of ' + st.resolvedOpen + ' resolved)</div></div></div>' +
+      (askOn && st.since ? '<p class="hint">The update request counts quiet days from ' + esc(when(st.since)) + ' at the earliest (when it was switched on), so older Pending tickets weren’t all chased at once.</p>' : '') +
+      '<h2 style="margin:22px 0 8px">Recent automatic actions</h2>' +
+      (st.recent.length
+        ? '<div class="card act-list">' + st.recent.map((e) => '<div class="act-row"><div class="act-when muted small">' + esc(when(e.at)) + '</div><div class="act-what">' + esc(e.type === 'status' ? 'closed the ticket (resolved for ' + s.autoCloseDays + '+ days)' : eventText(e)) + '</div><div class="act-ticket small">' + (e.ticketId ? link('ticket', { id: Number(e.ticketId) }, esc(ref(e.ticketId, e.ticketRef))) + ' <span class="muted">' + esc(e.subject) + '</span>' : '') + '</div></div>').join('') + '</div>'
+        : '<p class="muted small">None yet.</p>');
+    const f = $('#au-f');
+    const sync = () => {
+      const a = f.askOn.checked;
+      f.pendingReminderDays.disabled = !a;
+      f.pendingReminderMessage.disabled = !a;
+      f.resOn.disabled = !a;
+      f.pendingResolveDays.disabled = !(a && f.resOn.checked);
+      f.autoCloseDays.disabled = !f.closeOn.checked;
+    };
+    [f.askOn, f.resOn, f.closeOn].forEach((x) => (x.onchange = sync));
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const days = (input, label) => {
+        const n = Number(input.value);
+        if (!Number.isInteger(n) || n < 1 || n > 365) throw new Error(label + ': enter a whole number of days from 1 to 365.');
+        return n;
+      };
+      const done = busy($('button.primary', f));
+      try {
+        const patch = {
+          pendingReminderDays: f.askOn.checked ? days(f.pendingReminderDays, 'Ask for an update') : 0,
+          pendingResolveDays: f.askOn.checked && f.resOn.checked ? days(f.pendingResolveDays, 'Resolve') : 0,
+          autoCloseDays: f.closeOn.checked ? days(f.autoCloseDays, 'Close') : 0,
+          pendingReminderMessage: f.pendingReminderMessage.value,
+        };
+        await call('saveSettings', patch);
+        toast('Automations saved');
+        go('admin-automations', {}, true);
+      } catch (err) {
+        fail(err);
+        done();
+      }
+    };
   };
 
   PAGES['admin-activity'] = async (main, r, current) => {
