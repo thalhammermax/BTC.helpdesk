@@ -117,6 +117,57 @@ const Workspace = {
     return Workspace.profile(user, a);
   },
 
+  /** helpdesk@'s Google admin role(s): which privileges, and whether for the whole organization. Plain text. */
+  roleSummary() {
+    const me = String(Session.getEffectiveUser().getEmail()).toLowerCase();
+    const notes = [];
+    try {
+      const asg = (AdminDirectory.RoleAssignments.list('my_customer', { userKey: me }).items || []);
+      const roles = {};
+      (AdminDirectory.Roles.list('my_customer', { maxResults: 100 }).items || []).forEach((r) => (roles[r.roleId] = r));
+      if (!asg.length) notes.push(me + ' has no admin role assigned.');
+      asg.forEach((x) => {
+        const r = roles[x.roleId] || {};
+        const privs = (r.rolePrivileges || []).map((p) => p.privilegeName);
+        const sec = privs.filter((p) => /SECURITY/i.test(p));
+        notes.push(me + ' has the role “' + (r.roleName || x.roleId) + '”' + (x.scopeType === 'ORG_UNIT' ? ' for ONE organizational unit only (id ' + x.orgUnitId + ') — assign it for the whole organization' : ' for the whole organization') +
+          '; security privileges in it: ' + (sec.length ? sec.join(', ') : 'none — tick Users → User Security Management and save') + '. All its privileges: ' + (privs.join(', ') || 'none') + '.');
+      });
+    } catch (e) {
+      notes.push('Couldn’t read helpdesk@’s admin role (' + e.message + '); check it in the Google Admin console → Account → Admin roles.');
+    }
+    return notes.join(' ');
+  },
+
+  /**
+   * Why did Google refuse to sign this person out? Looks at the person (admin? which OU?), the help desk's own
+   * admin role and its privileges, and Google's full error. Returns plain text for the agent; reads only.
+   */
+  signOutDiagnosis(email) {
+    const notes = [];
+    try {
+      const u = AdminDirectory.Users.get(email, { projection: 'basic', viewType: 'admin_view' });
+      if (u.isAdmin) notes.push('They’re a Google super admin.');
+      else if (u.isDelegatedAdmin) notes.push('They have a Google admin role themselves. An admin with a limited role (like helpdesk@) can’t manage other admins’ security, so sign them out in the Google Admin console.');
+      notes.push('Their organizational unit: ' + (u.orgUnitPath || '/') + '.');
+    } catch (e) {
+      notes.push('Couldn’t read their account: ' + e.message + '.');
+    }
+    notes.push(Workspace.roleSummary());
+    try {
+      const res = UrlFetchApp.fetch('https://admin.googleapis.com/admin/directory/v1/users/' + encodeURIComponent(email) + '/signOut', { method: 'post', headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+      const code = res.getResponseCode();
+      if (code < 300) notes.push('A second try just worked, so the role change has now reached Google — they’re signed out.');
+      else {
+        const j = JSON.parse(res.getContentText() || '{}').error || {};
+        notes.push('Google’s full answer: ' + code + ' ' + (j.status || '') + ' — ' + (j.message || '') + ((j.errors || [])[0] ? ' (reason: ' + j.errors[0].reason + ')' : '') + '.');
+      }
+    } catch (e) {
+      notes.push('Second try failed: ' + e.message + '.');
+    }
+    return notes.join(' ');
+  },
+
   log(user, a, type, data) {
     Tickets.logEvent(a.ticketId ? Tickets.get(a.ticketId).id : null, user.email, type, data);
   },

@@ -415,6 +415,7 @@ function authorizeGoogleSignOut() {
     console.log('OK: Google accepted the request.');
   } catch (e) {
     const m = String(e.message || e);
+    console.log(Workspace.roleSummary());
     if (/not found|does not exist|resource not found/i.test(m)) console.log('OK: the sign-out permission is approved. Google only checks the admin role (Users → User Security Management) when a real person is signed out, so try Sign out everywhere on a test account.');
     else if (/credentials|not authori[sz]ed|forbidden/i.test(m)) console.log('Approved, but helpdesk@’s admin role can’t sign people out: ' + m + ' — tick Users → User Security Management on the help desk role (Google Admin console → Account → Admin roles) and assign the role for the whole organization.');
     else console.log('Authorized, but Google refused: ' + m + ' — give the help desk admin role the Users → User Security Management privilege (Google Admin console → Account → Admin roles), then run this again.');

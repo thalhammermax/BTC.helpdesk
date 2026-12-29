@@ -565,7 +565,7 @@ const Entra = {
         out.errors.push(/scope/i.test(m)
           ? 'Google hasn’t approved the sign-out permission yet (' + m + '). Run authorizeGoogleSignOut once in the script editor as helpdesk@.'
           : /credentials|not authori[sz]ed|forbidden|insufficient|permission|denied/i.test(m)
-            ? 'Google won’t let helpdesk@ sign ' + ga.email + ' out (' + m + '). In the Google Admin console → Account → Admin roles → the help desk role: tick Users → User Security Management under Admin console privileges and save, and check the role is assigned to helpdesk@ for the whole organization (not one organizational unit). Changes can take a few minutes to apply.'
+            ? 'Google won’t let helpdesk@ sign ' + ga.email + ' out (' + m + '). ' + Workspace.signOutDiagnosis(ga.email)
             : 'Google: ' + m);
       }
     }

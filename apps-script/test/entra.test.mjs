@@ -653,10 +653,12 @@ test('sign out everywhere: Microsoft sessions and Google cookies, with the reset
         return gusers[e];
       },
       signOut: (e) => {
-        if (!canSignOut) throw new Error('Not Authorized to access this resource/api');
+        if (!canSignOut) throw new Error('API call to directory.users.signOut failed with error: User does not have credentials to perform this operation');
         signedOut.push(e);
       },
     },
+    RoleAssignments: { list: () => ({ items: [{ roleId: 'r1', scopeType: 'ORG_UNIT', orgUnitId: 'ou123' }] }) },
+    Roles: { list: () => ({ items: [{ roleId: 'r1', roleName: 'Help desk', rolePrivileges: [{ privilegeName: 'USERS_RETRIEVE' }, { privilegeName: 'USERS_UPDATE' }] }] }) },
   };
   hd.g('Entra._gaAvail = null');
   const revoked = () => g.calls.filter((c) => /revokeSignInSessions/.test(c));
@@ -665,7 +667,9 @@ test('sign out everywhere: Microsoft sessions and Google cookies, with the reset
   const r1 = hd.api('entraSignOut', { ticketId: t.id, email: 'noa.katz@beth-tikvah.org', microsoft: true, google: true });
   assert.equal(r1.microsoft, true);
   assert.equal(r1.google, false);
-  assert.match(r1.errors[0], /User Security Management/);
+  assert.match(r1.errors[0], /won’t let helpdesk@ sign noa\.katz@beth-tikvah\.org out \(.*does not have credentials/);
+  assert.match(r1.errors[0], /role “Help desk” for ONE organizational unit only/);
+  assert.match(r1.errors[0], /security privileges in it: none — tick Users → User Security Management/);
   assert.equal(revoked().length, 1);
   assert.match(revoked()[0], /u91/);
 
