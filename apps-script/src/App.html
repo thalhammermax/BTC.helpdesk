@@ -693,13 +693,16 @@
         '<form class="composer" id="composer">' +
         (staff ? '<div class="tabs"><button type="button" class="active" data-mode="reply">Reply to requester</button><button type="button" data-mode="note">Internal note</button></div>' : '') +
         '<textarea name="body" placeholder="' + (staff ? 'Write a reply… it will be emailed to ' + esc(t.requesterName) : 'Add a reply or more details…') + '"></textarea>' +
-        '<div class="composer-foot"><div class="row">' +
-        (staff && B.canned.length ? '<select id="canned" style="width:auto">' + opts(B.canned.map((c) => ({ value: c.id, label: c.title })), '', 'Insert canned response…') + '</select>' : '') +
+        '<div class="cf-files" hidden></div>' +
+        '<div class="composer-foot"><div class="cf-tools">' +
+        (staff && B.canned.length ? '<select id="canned" class="cf-canned" aria-label="Insert a canned response">' + opts(B.canned.map((c) => ({ value: c.id, label: c.title })), '', 'Insert canned response…') + '</select>' : '') +
+        '<div class="cf-btns">' +
         (staff && B.sos && !closed ? '<button type="button" class="btn sm" id="sos" title="Add Splashtop SOS instructions to the reply">🛟 SOS</button>' : '') +
         (staff && B.pwpush && B.pwpush.enabled ? '<button type="button" class="btn sm" id="pwpush" title="Share a password as a link that expires">🔑 Password link</button>' : '') +
         (staff && B.entra && B.entra.ready ? ssoMenuHtml('sso') : '') +
-        '<input type="file" name="files" multiple style="width:auto;border:none"></div><div class="row">' +
-        (staff ? '<select name="status" style="width:auto">' + opts([{ value: '', label: 'Send' }, { value: 'PENDING', label: 'Send & set Pending' }, { value: 'ON_HOLD', label: 'Send & set On hold' }, { value: 'RESOLVED', label: 'Send & Resolve' }], '') + '</select>' : '') +
+        '<label class="btn sm cf-attach" title="Attach files"><input type="file" name="files" multiple class="vh">📎 <span>Attach</span></label>' +
+        '</div></div><div class="cf-send">' +
+        (staff ? '<select name="status" aria-label="After sending">' + opts([{ value: '', label: 'Keep status' }, { value: 'PENDING', label: 'Set Pending' }, { value: 'ON_HOLD', label: 'Set On hold' }, { value: 'RESOLVED', label: 'Resolve' }], '') + '</select>' : '') +
         '<button class="btn primary" type="submit" id="send">Send</button></div></div></form>';
     } else composer = LINK ? '<div class="empty">This ticket is closed. Email ' + esc(S.boot.mailbox || 'the help desk') + ' if you need more help.</div>' : '<div class="empty">This ticket is closed. ' + link('new', {}, 'Open a new ticket') + ' if you need more help.</div>';
 
@@ -753,9 +756,30 @@
             $$('[data-mode]', form).forEach((x) => x.classList.toggle('active', x === b));
             form.classList.toggle('internal', mode === 'note');
             $('textarea', form).placeholder = mode === 'note' ? 'Internal note — only agents can see this' : 'Write a reply… it will be emailed to ' + t.requesterName;
-            $('#send').textContent = mode === 'note' ? 'Add note' : 'Send';
+            sendLabel();
           }),
       );
+      // the button says what will happen: "Send", "Send & resolve", "Add note & set Pending"…
+      const sendLabel = () => {
+        const st = form.status ? form.status.value : '';
+        const after = { PENDING: ' & set Pending', ON_HOLD: ' & put on hold', RESOLVED: ' & resolve' }[st] || '';
+        $('#send').textContent = (mode === 'note' ? 'Add note' : 'Send') + after;
+      };
+      if (form.status) form.status.onchange = sendLabel;
+      const fileIn = $('[name=files]', form);
+      fileIn.onchange = () => {
+        const list = $('.cf-files', form);
+        const fs = [...fileIn.files];
+        $('.cf-attach span', form).textContent = fs.length ? fs.length + ' file' + (fs.length === 1 ? '' : 's') : 'Attach';
+        list.hidden = !fs.length;
+        list.innerHTML = fs.map((f) => '<span class="chip">📄 ' + esc(f.name) + '</span>').join('') + (fs.length ? '<button type="button" class="btn sm" data-clear-files>Remove</button>' : '');
+        const clear = $('[data-clear-files]', list);
+        if (clear)
+          clear.onclick = () => {
+            fileIn.value = '';
+            fileIn.onchange();
+          };
+      };
       if ($('#canned'))
         $('#canned').onchange = (e) => {
           const c = B.canned.find((x) => x.id === e.target.value);
@@ -1778,6 +1802,11 @@
       if (!menu.hidden) return close();
       menu.hidden = false;
       btn.setAttribute('aria-expanded', 'true');
+      // desktop: keep it on screen (phones show it as a sheet from the bottom, see Styles)
+      menu.classList.remove('dd-right', 'dd-down');
+      const r = menu.getBoundingClientRect();
+      if (r.right > innerWidth - 8) menu.classList.add('dd-right');
+      if (r.top < 8) menu.classList.add('dd-down');
       setTimeout(() => document.addEventListener('click', outside), 0);
     };
     $$('[data-sso]', menu).forEach(
